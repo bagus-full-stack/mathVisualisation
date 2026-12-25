@@ -40,6 +40,8 @@ Par défaut, l'app utilise un fichier SQLite local (`local.db`) — aucune confi
 
 ```bash
 TURSO_DATABASE_URL=libsql://<ta-base>.turso.io
+# adresse publique du site (aperçu des liens partagés, sitemap), lue au moment du build
+SITE_URL=https://<ton-domaine>
 TURSO_AUTH_TOKEN=<ton-token>
 ```
 

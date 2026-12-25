@@ -1,5 +1,11 @@
+import type { Metadata } from "next"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import ImageProcessor from "@/components/image-processor"
+
+export const metadata: Metadata = {
+  title: "Traitement d'image",
+  description: "Filtres, contours et transformée de Fourier sur vos images, dans le navigateur.",
+}
 
 export default function ImagePage() {
   return (

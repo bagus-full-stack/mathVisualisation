@@ -1,5 +1,11 @@
+import type { Metadata } from "next"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import AudioProcessor from "@/components/audio-processor"
+
+export const metadata: Metadata = {
+  title: "Traitement audio",
+  description: "Effets, filtres et analyses audio (spectre, notes, voix) dans le navigateur.",
+}
 
 export default function AudioPage() {
   return (
