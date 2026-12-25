@@ -4,7 +4,7 @@ import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { Button } from "@/components/ui/button"
 import { ModeToggle } from "@/components/mode-toggle"
-import { Home, LineChart, Share2, BookOpen, Menu, X, Award, CuboidIcon as Cube, Upload, ImageIcon } from "lucide-react"
+import { Home, LineChart, Share2, BookOpen, Menu, X, Award, CuboidIcon as Cube, Upload, ImageIcon, AudioLines } from "lucide-react"
 import { useState } from "react"
 
 export default function Navbar() {
@@ -18,6 +18,7 @@ export default function Navbar() {
     { href: "/dimensions", label: "N-Dimensions", icon: <Cube className="h-4 w-4 mr-2" /> },
     { href: "/objet-3d", label: "Objet 3D", icon: <Upload className="h-4 w-4 mr-2" /> },
     { href: "/image", label: "Image", icon: <ImageIcon className="h-4 w-4 mr-2" /> },
+    { href: "/audio", label: "Audio", icon: <AudioLines className="h-4 w-4 mr-2" /> },
     { href: "/partage", label: "Partage", icon: <Share2 className="h-4 w-4 mr-2" /> },
     { href: "/tutoriel", label: "Tutoriel", icon: <BookOpen className="h-4 w-4 mr-2" /> },
   ]
@@ -32,8 +33,8 @@ export default function Navbar() {
           </Link>
         </div>
 
-        <div className="flex flex-1 items-center justify-between space-x-2 md:justify-end">
-          <nav className="hidden md:flex items-center space-x-2">
+        <div className="flex flex-1 items-center justify-between space-x-2 xl:justify-end">
+          <nav className="hidden xl:flex items-center space-x-2">
             {routes.map((route) => (
               <Button key={route.href} variant={pathname === route.href ? "default" : "ghost" as "default" | "ghost"} asChild>
                 <Link href={route.href}>
@@ -51,7 +52,7 @@ export default function Navbar() {
             <Button
               variant="ghost"
               size="icon"
-              className="md:hidden"
+              className="xl:hidden"
               aria-label={mobileMenuOpen ? "Fermer le menu" : "Ouvrir le menu"}
               aria-expanded={mobileMenuOpen}
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
@@ -65,7 +66,7 @@ export default function Navbar() {
       </div>
 
       {mobileMenuOpen && (
-        <div className="md:hidden border-t">
+        <div className="xl:hidden border-t">
           <nav className="grid grid-cols-1 gap-2 p-4">
             {routes.map((route) => (
               <Button

@@ -5,6 +5,7 @@ import { Label } from "@/components/ui/label"
 import { Input } from "@/components/ui/input"
 import { Slider } from "@/components/ui/slider"
 import PlotlyComponent from "@/components/plotly-component"
+import { fft, pow2 } from "@/lib/fft"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 
 const MAX_SIDE = 1024 // shortcut: downscale big uploads to keep per-pixel JS loops fast, raise if needed
@@ -203,34 +204,6 @@ function pixelate(s: ImageData, b: number) {
   }
   return out
 }
-
-// In-place iterative radix-2 FFT (length must be a power of two).
-function fft(re: Float64Array, im: Float64Array, inverse: boolean) {
-  const n = re.length
-  for (let i = 1, j = 0; i < n; i++) {
-    let bit = n >> 1
-    for (; j & bit; bit >>= 1) j ^= bit
-    j ^= bit
-    if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]] }
-  }
-  for (let len = 2; len <= n; len <<= 1) {
-    const ang = ((inverse ? 2 : -2) * Math.PI) / len
-    const wr = Math.cos(ang), wi = Math.sin(ang)
-    for (let i = 0; i < n; i += len) {
-      let cr = 1, ci = 0
-      for (let k = 0; k < len / 2; k++) {
-        const a = i + k, b = a + len / 2
-        const tr = re[b] * cr - im[b] * ci, ti = re[b] * ci + im[b] * cr
-        re[b] = re[a] - tr; im[b] = im[a] - ti
-        re[a] += tr; im[a] += ti
-        ;[cr, ci] = [cr * wr - ci * wi, cr * wi + ci * wr]
-      }
-    }
-  }
-  if (inverse) for (let i = 0; i < n; i++) { re[i] /= n; im[i] /= n }
-}
-
-const pow2 = (n: number) => 2 ** Math.ceil(Math.log2(Math.max(n, 1)))
 
 // Mirror index into [0, n): pads with a reflection of the image instead of black, so the borders do not ring.
 const reflect = (i: number, n: number) => {
