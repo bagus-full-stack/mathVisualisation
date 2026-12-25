@@ -5,6 +5,7 @@ import {
   noiseGate, normalize, pitchShift, quantize, reverb, ringModulate, spectrogram, spectrumDb, tremolo,
   autoTune, biquadLowPass, biquadResponse, convolve, detectTempo, generate, mfcc, rephase, saturate, syntheticIr, timeStretch,
   trimSilence, vibrato, voiceAnalysis, wahwah,
+  autoWah, channelVocoder, dctCompress, firLowPass, firResponse, harmonize, lms, scalogram, waveletDenoise, wiener, windowComparison,
 } from "../lib/audio.ts"
 import { ALGOS, compute } from "../lib/audio-algos.ts"
 
@@ -62,7 +63,7 @@ test("denoise lowers the noise and keeps the tone", () => {
   let seed = 1
   const noise = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5) * 0.04
   const x = sine(1000).map((v, i) => (i < 2000 ? 0 : v) + noise())
-  const y = denoise(x, 8000, 3)
+  const y = denoise(x, 3)
   assert.ok(peakOf(y.subarray(0, 1500)) < 0.5 * peakOf(x.subarray(0, 1500)))
   assert.ok(rms(y.subarray(0)) > 0.25)
 })
@@ -160,4 +161,61 @@ test("compute: every algorithm runs with its default settings", () => {
     assert.ok(analysis.spectrum.db.every(Number.isFinite), name)
   }
   assert.equal(compute({ source }).sound, source)
+})
+
+const noisy = () => {
+  const noise = generate("noise", 0, 8000, 1)
+  return sine(500).map((v, i) => v + 0.1 * noise[i])
+}
+const distance = (a: Float32Array, b: Float32Array) => rms(a.map((v, i) => v - b[i]))
+
+test("denoisers bring a noisy tone closer to the clean one", () => {
+  // Wiener learns the noise from a silent lead-in
+  const gated = sine(500).map((v, i) => (i < 2000 ? 0 : v))
+  const x = noisy().map((v, i) => v - sine(500)[i] + gated[i])
+  assert.ok(distance(wiener(x, 2), gated) < distance(x, gated), "wiener")
+  // wavelets suit piecewise signals, not pure tones
+  const steps = generate("square", 20, 8000, 1)
+  const n = noisy()
+  const pure = sine(500)
+  const rough = steps.map((v, i) => v + n[i] - pure[i])
+  assert.ok(distance(waveletDenoise(rough, 1), steps) < 0.6 * distance(rough, steps), "wavelet")
+  assert.ok(distance(lms(noisy(), 0.01), sine(500)) < distance(noisy(), sine(500)), "lms")
+})
+
+test("lms with a reference removes it from the signal", () => {
+  const voice = sine(500)
+  const noise = generate("noise", 0, 8000, 1)
+  const x = voice.map((v, i) => v + 0.6 * (noise[i - 3] ?? 0))
+  assert.ok(distance(lms(x, 0.05, noise), voice) < 0.7 * distance(x, voice))
+})
+
+test("transforms: perfect reconstruction when nothing is removed", () => {
+  const x = noisy()
+  assert.ok(distance(dctCompress(x, 100), x) < 1e-4)
+  assert.ok(distance(waveletDenoise(x, 0), x) < 1e-4)
+  assert.ok(distance(dctCompress(x, 2), x) > 0.01)
+  assert.equal(scalogram(x, 8000).z.length, 8)
+})
+
+test("FIR low-pass and its response", () => {
+  assert.ok(rms(firLowPass(sine(100), 8000, 1000, 101)) > 0.34)
+  assert.ok(rms(firLowPass(sine(3000), 8000, 500, 101)) < 0.01)
+  assert.ok(Math.abs(firResponse(8000, 1000, 101).db[0]) < 0.1)
+})
+
+test("new generators, windows, auto-wah, harmonizer, channel vocoder", () => {
+  // the additive square tends to +-0.5
+  assert.ok(Math.abs(generate("additive", 100, 8000, 0.1, { harmonics: 20 })[20] - 0.5) < 0.05)
+  assert.deepEqual([...generate("fm", 440, 8000, 0.1, { index: 0 })], [...generate("sine", 440, 8000, 0.1)])
+  const pluck = generate("pluck", 200, 8000, 1)
+  assert.ok(Math.abs(median(pluck) - 200) < 4)
+  assert.ok(rms(pluck.subarray(0, 8000)) > 0.01 && Math.abs(pluck[7999]) < 0.2)
+  const { freq, curves } = windowComparison(sine(1010), 8000)
+  const far = freq.findIndex((f) => f > 2000)
+  assert.equal(curves.length, 4)
+  assert.ok(curves[0].db[far] > curves[3].db[far] + 20, "rectangular leaks more than Blackman")
+  assert.ok(rms(autoWah(sine(2500), 8000, 1.5, 5)) > 0.02)
+  assert.deepEqual([...harmonize(sine(220), 7, 0)], [...sine(220)])
+  assert.ok(rms(channelVocoder(sine(500), 8000, 16, 110)) > 0.1)
 })

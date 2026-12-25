@@ -1,10 +1,10 @@
 import {
-  autoTune, bandFilter, biquadLowPass, changeSpeed, compress, convolve, denoise, detectPitch, detectTempo, downsample, echo, envelope, equalizer, fade, filter, mfcc, modulatedDelay, noiseGate, normalize, peak, pitchShift, quantize, rephase, reverb, ringModulate, saturate, spectrogram, spectrumDb, syntheticIr, timeStretch, tremolo, trimSilence, vibrato, voiceAnalysis, wahwah,
+  autoTune, autoWah, bandFilter, channelVocoder, dctCompress, firLowPass, harmonize, lms, scalogram, waveletDenoise, wiener, windowComparison, zoom, biquadLowPass, changeSpeed, compress, convolve, denoise, detectPitch, detectTempo, downsample, echo, envelope, equalizer, fade, filter, mfcc, modulatedDelay, noiseGate, normalize, peak, pitchShift, quantize, rephase, reverb, ringModulate, saturate, spectrogram, spectrumDb, syntheticIr, timeStretch, tremolo, trimSilence, vibrato, voiceAnalysis, wahwah,
 } from "./audio.ts"
 
 export type Sound = { data: Float32Array; rate: number }
 type Param = { label: string; min: number; max: number; step: number; def: number }
-type Algo = { label: string; params?: Param[]; run: (s: Sound, p: number[], ir?: Float32Array) => Float32Array }
+type Algo = { label: string; params?: Param[]; file?: { label: string; seconds: number }; run: (s: Sound, p: number[], ir?: Float32Array) => Float32Array }
 
 export const ALGOS: Record<string, Algo> = {
   gain: {
@@ -138,7 +138,7 @@ export const ALGOS: Record<string, Algo> = {
   denoise: {
     label: "Réduction de bruit (soustraction spectrale)",
     params: [{ label: "Force", min: 0, max: 6, step: 0.25, def: 2 }],
-    run: ({ data, rate }, [s]) => denoise(data, rate, s),
+    run: ({ data }, [s]) => denoise(data, s),
   },
   pitch: {
     label: "Changement de hauteur (vocodeur de phase)",
@@ -185,6 +185,7 @@ export const ALGOS: Record<string, Algo> = {
       { label: "Durée de la salle synthétique (s)", min: 0.2, max: 5, step: 0.1, def: 1.5 },
       { label: "Dosage", min: 0, max: 1, step: 0.05, def: 0.4 },
     ],
+    file: { label: "Réponse impulsionnelle (facultatif, 5 s max ; sinon salle synthétique)", seconds: 5 },
     run: ({ data, rate }, [t, m], ir) => convolve(data, ir ?? syntheticIr(rate, t), m),
   },
   stretch: {
@@ -199,6 +200,59 @@ export const ALGOS: Record<string, Algo> = {
     params: [{ label: "Force", min: 0, max: 1, step: 0.05, def: 1 }],
     run: ({ data, rate }, [f]) => autoTune(data, rate, f),
   },
+  autowah: {
+    label: "Auto-wah (suit le volume)",
+    params: [
+      { label: "Sensibilité", min: 0.5, max: 4, step: 0.1, def: 1.5 },
+      { label: "Résonance (Q)", min: 0.5, max: 15, step: 0.5, def: 5 },
+    ],
+    run: ({ data, rate }, [k, q]) => autoWah(data, rate, k, q),
+  },
+  harmonizer: {
+    label: "Harmoniseur",
+    params: [
+      { label: "Intervalle (demi-tons)", min: -12, max: 12, step: 1, def: 7 },
+      { label: "Dosage", min: 0, max: 1, step: 0.05, def: 0.7 },
+    ],
+    run: ({ data }, [s, m]) => harmonize(data, s, m),
+  },
+  fir: {
+    label: "FIR : passe-bas par fenêtrage",
+    params: [
+      { label: "Fréquence de coupure (Hz)", min: 50, max: 8000, step: 50, def: 1000 },
+      { label: "Nombre de coefficients", min: 11, max: 401, step: 2, def: 101 },
+    ],
+    run: ({ data, rate }, [c, n]) => firLowPass(data, rate, c, n),
+  },
+  wiener: {
+    label: "Réduction de bruit (filtre de Wiener)",
+    params: [{ label: "Force", min: 0.25, max: 6, step: 0.25, def: 2 }],
+    run: ({ data }, [s]) => wiener(data, s),
+  },
+  dct: {
+    label: "Compression par DCT",
+    params: [{ label: "Coefficients gardés (%)", min: 0.5, max: 50, step: 0.5, def: 5 }],
+    run: ({ data }, [p]) => dctCompress(data, p),
+  },
+  wavelet: {
+    label: "Débruitage par ondelettes",
+    params: [{ label: "Force du seuil", min: 0, max: 3, step: 0.1, def: 1 }],
+    run: ({ data }, [s]) => waveletDenoise(data, s),
+  },
+  lms: {
+    label: "Filtre adaptatif LMS",
+    params: [{ label: "Pas d'adaptation", min: 0.001, max: 0.5, step: 0.001, def: 0.01 }],
+    file: { label: "Signal de référence à annuler (facultatif ; sinon suppression du bruit large bande)", seconds: 30 },
+    run: ({ data }, [mu], ref) => lms(data, mu, ref),
+  },
+  channelVocoder: {
+    label: "Vocodeur à canaux",
+    params: [
+      { label: "Nombre de bandes", min: 4, max: 40, step: 1, def: 20 },
+      { label: "Hauteur du synthétiseur (Hz)", min: 50, max: 500, step: 5, def: 110 },
+    ],
+    run: ({ data, rate }, [b, f]) => channelVocoder(data, rate, b, f),
+  },
 }
 
 const analyse = ({ data, rate }: Sound) => ({
@@ -209,6 +263,9 @@ const analyse = ({ data, rate }: Sound) => ({
   mfcc: mfcc(data, rate),
   tempo: detectTempo(data, rate),
   voice: voiceAnalysis(data, rate),
+  windows: windowComparison(data, rate),
+  zoom: zoom(data, rate),
+  scalogram: scalogram(data, rate),
 })
 
 // Linear resampling, so an impulse response recorded at another rate keeps its duration.

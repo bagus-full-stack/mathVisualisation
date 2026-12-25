@@ -235,8 +235,9 @@ function overlapAdd(out: Float32Array, norm: Float32Array, start: number, w: Flo
   }
 }
 
-// Spectral subtraction. The noise spectrum is averaged over the quietest 10 % of the frames.
-export function denoise(x: Float32Array, sampleRate: number, strength: number) {
+// Applies a per-bin gain in each frame, knowing the noise magnitude spectrum,
+// averaged over the quietest 10 % of the frames.
+function suppressNoise(x: Float32Array, gain: (mag: number, noise: number, k: number) => number) {
   const N = 1024
   const hop = N / 4
   const w = hann(N)
@@ -263,13 +264,28 @@ export function denoise(x: Float32Array, sampleRate: number, strength: number) {
     const [re, im] = frame(x, s, w)
     for (let k = 0; k < N; k++) {
       const mag = Math.hypot(re[k], im[k])
-      const g = mag ? Math.max(0.05, 1 - (strength * noise[k]) / mag) : 0
+      const g = mag ? gain(mag, noise[Math.min(k, N - k)], Math.min(k, N - k)) : 0
       re[k] *= g
       im[k] *= g
     }
     overlapAdd(out, norm, s, w, re, im)
   }
   return out.map((v, i) => (norm[i] ? v / norm[i] : 0))
+}
+
+export const denoise = (x: Float32Array, strength: number) =>
+  suppressNoise(x, (mag, noise) => Math.max(0.05, 1 - (strength * noise) / mag))
+
+// Wiener gain SNR / (1 + SNR), the SNR being smoothed over frames ("decision-directed").
+export function wiener(x: Float32Array, strength: number) {
+  const clean = new Float64Array(1024)
+  return suppressNoise(x, (mag, noise, k) => {
+    const n = strength * noise * noise || 1e-12
+    const snr = 0.95 * (clean[k] / n) + 0.05 * Math.max((mag * mag) / n - 1, 0)
+    const g = Math.max(0.05, snr / (1 + snr))
+    clean[k] = (g * mag) ** 2
+    return g
+  })
 }
 
 // Phase vocoder: multiplies the duration by r without changing the pitch.
@@ -543,14 +559,35 @@ export function autoTune(x: Float32Array, sampleRate: number, strength: number) 
   return out.map((v, i) => (norm[i] > 1e-3 ? v / norm[i] : 0))
 }
 
-export function generate(shape: "sine" | "square" | "saw" | "noise", hz: number, sampleRate: number, seconds = 3) {
+export type Shape = "sine" | "square" | "saw" | "noise" | "additive" | "fm" | "pluck"
+export type ShapeOptions = { harmonics?: number; ratio?: number; index?: number }
+
+export function generate(shape: Shape, hz: number, sampleRate: number, seconds = 3, { harmonics = 9, ratio = 2, index = 3 }: ShapeOptions = {}) {
   const next = random()
+  const out = new Float32Array(Math.round(seconds * sampleRate))
+  if (shape === "pluck") {
+    // Karplus-Strong: a burst of noise in a delay line, low-passed at each turn
+    const d = Math.max(2, Math.round(sampleRate / hz))
+    for (let i = 0; i < out.length; i++) out[i] = i < d ? next() - 0.5 : 0.498 * (out[i - d] + out[i - d + 1])
+    return out
+  }
   // shortcut: naive square and saw alias at high frequencies, use band-limited synthesis if it matters
-  return Float32Array.from({ length: Math.round(seconds * sampleRate) }, (_, i) => {
+  return out.map((_, i) => {
     const p = (hz * i) / sampleRate
-    if (shape === "sine") return 0.5 * Math.sin(2 * Math.PI * p)
+    const w = 2 * Math.PI * p
+    if (shape === "sine") return 0.5 * Math.sin(w)
     if (shape === "square") return p % 1 < 0.5 ? 0.5 : -0.5
     if (shape === "saw") return (p % 1) - 0.5
+    if (shape === "fm") return 0.5 * Math.sin(w + index * Math.sin(ratio * w))
+    if (shape === "additive") {
+      // Fourier series of the square wave: odd harmonics weighted by 1 / n
+      let sum = 0
+      for (let k = 0; k < harmonics; k++) {
+        const n = 2 * k + 1
+        if (n * hz < sampleRate / 2) sum += Math.sin(n * w) / n
+      }
+      return (2 / Math.PI) * sum
+    }
     return next() - 0.5
   })
 }
@@ -684,4 +721,255 @@ export function mfcc(x: Float32Array, sampleRate: number, columns = 300) {
     coefficient.forEach((c, i) => z[i].push(energies.reduce((a, e, b) => a + e * Math.cos((Math.PI * c * (b + 0.5)) / bands), 0)))
   }
   return { time, coefficient, z }
+}
+
+// Envelope follower moving the centre of a band-pass from 300 to 3000 Hz.
+export function autoWah(x: Float32Array, sampleRate: number, sensitivity: number, q: number) {
+  const top = peak(x) || 1
+  const attack = Math.exp(-1 / (0.01 * sampleRate))
+  const release = Math.exp(-1 / (0.15 * sampleRate))
+  let level = 0
+  return runBiquad(x, (i) => {
+    const a = Math.abs(x[i]) / top
+    const k = a > level ? attack : release
+    level = k * level + (1 - k) * a
+    return biquadCoefs(sampleRate, 300 * 10 ** Math.min(1, sensitivity * level), q, "band")
+  })
+}
+
+export function harmonize(x: Float32Array, semitones: number, mix: number) {
+  const copy = pitchShift(x, semitones)
+  return x.map((v, i) => (v + mix * copy[i]) / (1 + mix))
+}
+
+export const WINDOWS: Record<string, (p: number) => number> = {
+  Rectangulaire: () => 1,
+  Hann: (p) => 0.5 - 0.5 * Math.cos(p),
+  Hamming: (p) => 0.54 - 0.46 * Math.cos(p),
+  Blackman: (p) => 0.42 - 0.5 * Math.cos(p) + 0.08 * Math.cos(2 * p),
+}
+
+// Spectrum of the same 1024 samples (the loudest ones) under each window, zero-padded to show the side lobes.
+export function windowComparison(x: Float32Array, sampleRate: number) {
+  const N = 1024
+  const size = 8192
+  const start = loudestFrame(x, N)
+  const freq = Array.from({ length: size / 2 }, (_, k) => (k * sampleRate) / size)
+  const curves = Object.entries(WINDOWS).map(([name, shape]) => {
+    const re = new Float64Array(size)
+    const im = new Float64Array(size)
+    let sum = 0
+    for (let i = 0; i < N; i++) {
+      const w = shape((2 * Math.PI * i) / N)
+      sum += w
+      re[i] = w * (x[start + i] ?? 0)
+    }
+    fft(re, im, false)
+    return { name, db: freq.map((_, k) => 20 * Math.log10((2 * Math.hypot(re[k], im[k])) / sum + 1e-7)) }
+  })
+  return { freq, curves }
+}
+
+function loudestFrame(x: Float32Array, N: number) {
+  let start = 0
+  let loudest = -1
+  for (let s = 0; s < x.length; s += N / 2) {
+    let e = 0
+    for (let i = s; i < Math.min(x.length, s + N); i++) e += x[i] * x[i]
+    if (e > loudest) [loudest, start] = [e, s]
+  }
+  return start
+}
+
+// The raw samples around the loudest part, to see the shape of a few periods.
+export function zoom(x: Float32Array, sampleRate: number, seconds = 0.02) {
+  const start = loudestFrame(x, 1024)
+  const part = x.subarray(start, start + Math.round(seconds * sampleRate))
+  return { time: Array.from(part, (_, i) => (1000 * i) / sampleRate), amp: Array.from(part) }
+}
+
+// Windowed-sinc low-pass taps (Hamming window), unit gain at 0 Hz.
+export function firTaps(sampleRate: number, hz: number, taps: number) {
+  const n = 2 * Math.floor(taps / 2) + 1
+  const fc = Math.min(hz, 0.49 * sampleRate) / sampleRate
+  const h = Float32Array.from({ length: n }, (_, i) => {
+    const t = i - (n - 1) / 2
+    const sinc = t === 0 ? 2 * fc : Math.sin(2 * Math.PI * fc * t) / (Math.PI * t)
+    return sinc * WINDOWS.Hamming((2 * Math.PI * i) / (n - 1))
+  })
+  const sum = h.reduce((a, v) => a + v, 0)
+  return h.map((v) => v / sum)
+}
+
+export function firLowPass(x: Float32Array, sampleRate: number, hz: number, taps: number) {
+  const h = firTaps(sampleRate, hz, taps)
+  const half = (h.length - 1) / 2 // linear phase: the constant delay is removed
+  return x.map((_, i) => {
+    let y = 0
+    for (let k = 0; k < h.length; k++) y += h[k] * (x[i + half - k] ?? 0)
+    return y
+  })
+}
+
+export function firResponse(sampleRate: number, hz: number, taps: number, points = 300) {
+  const h = firTaps(sampleRate, hz, taps)
+  const freq = Array.from({ length: points }, (_, i) => 20 * (sampleRate / 40) ** (i / (points - 1)))
+  const db = freq.map((f) => {
+    const w = (2 * Math.PI * f) / sampleRate
+    let re = 0
+    let im = 0
+    for (let k = 0; k < h.length; k++) {
+      re += h[k] * Math.cos(w * k)
+      im += h[k] * Math.sin(w * k)
+    }
+    return 20 * Math.log10(Math.hypot(re, im) + 1e-12)
+  })
+  return { freq, db }
+}
+
+// Block DCT-II through an FFT of the mirrored block; only the largest `percent` % of coefficients survive.
+export function dctCompress(x: Float32Array, percent: number) {
+  const N = 1024
+  const keep = Math.max(1, Math.round((percent / 100) * N))
+  const out = new Float32Array(x.length)
+  const cos = Float64Array.from({ length: N }, (_, k) => Math.cos((Math.PI * k) / (2 * N)))
+  const sin = Float64Array.from({ length: N }, (_, k) => Math.sin((Math.PI * k) / (2 * N)))
+  for (let s = 0; s < x.length; s += N) {
+    const re = new Float64Array(2 * N)
+    const im = new Float64Array(2 * N)
+    for (let i = 0; i < N; i++) re[i] = re[2 * N - 1 - i] = x[s + i] ?? 0
+    fft(re, im, false)
+    const c = Float64Array.from({ length: N }, (_, k) => (re[k] * cos[k] + im[k] * sin[k]) / 2)
+    const threshold = Float64Array.from(c, Math.abs).sort()[N - keep]
+    re.fill(0)
+    im.fill(0)
+    for (let k = 0; k < N; k++) {
+      if (Math.abs(c[k]) < threshold) continue
+      re[k] = 2 * c[k] * cos[k]
+      im[k] = 2 * c[k] * sin[k]
+      if (k) {
+        re[2 * N - k] = re[k]
+        im[2 * N - k] = -im[k]
+      }
+    }
+    fft(re, im, true)
+    for (let i = 0; i < N && s + i < x.length; i++) out[s + i] = re[i]
+  }
+  return out
+}
+
+// Daubechies 4 wavelet, periodic. `n` samples of `a` become n/2 approximations then n/2 details.
+const DB4 = [1 + Math.sqrt(3), 3 + Math.sqrt(3), 3 - Math.sqrt(3), 1 - Math.sqrt(3)].map((v) => v / (4 * Math.SQRT2))
+const DB4_HIGH = [DB4[3], -DB4[2], DB4[1], -DB4[0]]
+
+function dwtStep(a: Float32Array, n: number, inverse: boolean) {
+  const out = new Float32Array(n)
+  for (let i = 0; i < n / 2; i++) {
+    for (let k = 0; k < 4; k++) {
+      const j = (2 * i + k) % n
+      if (inverse) out[j] += DB4[k] * a[i] + DB4_HIGH[k] * a[n / 2 + i]
+      else {
+        out[i] += DB4[k] * a[j]
+        out[n / 2 + i] += DB4_HIGH[k] * a[j]
+      }
+    }
+  }
+  a.set(out)
+}
+
+const LEVELS = 8
+
+function dwt(x: Float32Array) {
+  const c = new Float32Array(Math.max(1, Math.ceil(x.length / 2 ** LEVELS)) * 2 ** LEVELS)
+  c.set(x)
+  for (let l = 0, n = c.length; l < LEVELS; l++, n /= 2) dwtStep(c, n, false)
+  return c
+}
+
+// Non-negative garrote thresholding of the details (less bias than soft thresholding on tones); the noise level comes from the median of the finest ones.
+export function waveletDenoise(x: Float32Array, strength: number) {
+  const c = dwt(x)
+  const n = c.length
+  const finest = Float32Array.from(c.subarray(n / 2), Math.abs).sort()
+  const t = strength * (finest[finest.length >> 1] / 0.6745) * Math.sqrt(2 * Math.log(n))
+  for (let i = n >> LEVELS; i < n; i++) c[i] = Math.abs(c[i]) > t ? c[i] - (t * t) / c[i] : 0
+  for (let l = LEVELS - 1; l >= 0; l--) dwtStep(c, n >> l, true)
+  return c.slice(0, x.length)
+}
+
+// Energy of each level over time, z[level][time] in dB; level 1 holds the highest frequencies.
+export function scalogram(x: Float32Array, sampleRate: number, columns = 300) {
+  const c = dwt(x)
+  const cols = Math.min(columns, c.length >> LEVELS)
+  const level = Array.from({ length: LEVELS }, (_, i) => i + 1)
+  const z = level.map((l) => {
+    const size = c.length >> l
+    return Array.from({ length: cols }, (_, t) => {
+      const from = size + Math.floor((t * size) / cols)
+      const to = size + Math.floor(((t + 1) * size) / cols)
+      let e = 0
+      for (let i = from; i < to; i++) e += c[i] * c[i]
+      return 10 * Math.log10(e / Math.max(1, to - from) + 1e-9)
+    })
+  })
+  return { time: Array.from({ length: cols }, (_, t) => (t * c.length) / cols / sampleRate), level, z }
+}
+
+// Normalised LMS. With a reference (noise or far-end sound), its filtered image is removed from x.
+// Without one, x predicts itself from its past: the periodic part is kept, the noise is not.
+export function lms(x: Float32Array, step: number, reference?: Float32Array, taps = 128) {
+  const delay = reference ? 0 : 32
+  const ref = reference ?? x
+  const h = new Float64Array(taps)
+  const out = new Float32Array(x.length)
+  let power = 0
+  for (let n = 0; n < x.length; n++) {
+    power += (ref[n - delay] ?? 0) ** 2 - (ref[n - delay - taps] ?? 0) ** 2
+    let y = 0
+    for (let k = 0; k < taps; k++) y += h[k] * (ref[n - delay - k] ?? 0)
+    const error = x[n] - y
+    const g = (step * error) / (Math.max(power, 0) + 1e-3)
+    for (let k = 0; k < taps; k++) h[k] += g * (ref[n - delay - k] ?? 0)
+    out[n] = reference ? error : y
+  }
+  return out
+}
+
+// Channel vocoder: the band levels of x (the voice) shape a sawtooth + noise carrier.
+export function channelVocoder(x: Float32Array, sampleRate: number, bands: number, carrierHz: number) {
+  const N = 1024
+  const w = hann(N)
+  const saw = generate("saw", carrierHz, sampleRate, x.length / sampleRate)
+  const next = random(7)
+  const carrier = saw.map((v) => v + 0.1 * (next() - 0.5))
+  const edges = Array.from({ length: bands + 1 }, (_, b) => Math.round(((80 * (sampleRate / 160) ** (b / bands)) * N) / sampleRate))
+  edges[0] = 0
+  edges[bands] = N / 2 + 1
+  const out = new Float32Array(x.length)
+  const norm = new Float32Array(x.length)
+  for (let s = N / 4 - N; s < x.length; s += N / 4) {
+    const [vr, vi] = frame(x, s, w)
+    const [cr, ci] = frame(carrier, s, w)
+    const re = new Float64Array(N)
+    const im = new Float64Array(N)
+    for (let b = 0; b < bands; b++) {
+      let voice = 0
+      let base = 1e-12
+      for (let k = edges[b]; k < edges[b + 1]; k++) {
+        voice += vr[k] ** 2 + vi[k] ** 2
+        base += cr[k] ** 2 + ci[k] ** 2
+      }
+      const g = Math.sqrt(voice / base)
+      for (let k = edges[b]; k < edges[b + 1]; k++) {
+        re[k] = g * cr[k]
+        im[k] = g * ci[k]
+        if (k > 0 && k < N / 2) {
+          re[N - k] = re[k]
+          im[N - k] = -im[k]
+        }
+      }
+    }
+    overlapAdd(out, norm, s, w, re, im)
+  }
+  return out.map((v, i) => (norm[i] ? v / norm[i] : 0))
 }

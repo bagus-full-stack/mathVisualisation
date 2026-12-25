@@ -7,7 +7,7 @@ import { Slider } from "@/components/ui/slider"
 import PlotlyComponent from "@/components/plotly-component"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import {
-  biquadResponse, encodeWav, generate,
+  biquadResponse, encodeWav, firResponse, generate, type Shape,
 } from "@/lib/audio"
 import { ALGOS, type Computed, type Job, type Sound } from "@/lib/audio-algos"
 import { Button } from "@/components/ui/button"
@@ -16,7 +16,29 @@ const MAX_SECONDS = 30 // shortcut: mono, first 30 s only; raise once long files
 
 const defaults = (k: string) => ALGOS[k].params?.map((p) => p.def) ?? []
 
-const SHAPES = { sine: "Sinus", square: "Carré", saw: "Dent de scie", noise: "Bruit blanc" }
+const SHAPES: Record<Shape, string> = {
+  sine: "Sinus",
+  square: "Carré",
+  saw: "Dent de scie",
+  noise: "Bruit blanc",
+  additive: "Synthèse additive (carré)",
+  fm: "Synthèse FM",
+  pluck: "Corde pincée (Karplus-Strong)",
+}
+
+// Extra settings of the generators that need them.
+const SHAPE_FIELDS: Partial<Record<Shape, { key: "harmonics" | "ratio" | "index"; label: string; min: number; max: number }[]>> = {
+  additive: [{ key: "harmonics", label: "Harmoniques (1 à 100)", min: 1, max: 100 }],
+  fm: [
+    { key: "ratio", label: "Rapport modulante / porteuse (0,1 à 10)", min: 0.1, max: 10 },
+    { key: "index", label: "Indice de modulation (0 à 20)", min: 0, max: 20 },
+  ],
+}
+
+const number = (text: string, min: number, max: number, fallback: number) => {
+  const n = Number(text.replace(",", "."))
+  return text.trim() && Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback
+}
 
 // Decodes a file to mono, keeping at most `seconds`.
 async function decode(file: File, seconds: number): Promise<Sound> {
@@ -76,8 +98,9 @@ export default function AudioProcessor() {
   const latestIr = useRef(0)
   const [ir, setIr] = useState<Sound | null>(null)
   const [irError, setIrError] = useState("")
-  const [shape, setShape] = useState<keyof typeof SHAPES>("sine")
+  const [shape, setShape] = useState<Shape>("sine")
   const [hz, setHz] = useState("440")
+  const [extra, setExtra] = useState({ harmonics: "9", ratio: "2", index: "3" })
 
   const original = useWorker(useMemo(() => (source ? { source } : null), [source]))
   const processed = useWorker(useMemo(() => (source ? { source, effect: { algo, params, ir } } : null), [source, algo, params, ir]))
@@ -104,21 +127,22 @@ export default function AudioProcessor() {
     setIrError("")
     if (!file) return setIr(null)
     try {
-      const sound = await decode(file, 5)
+      const sound = await decode(file, ALGOS[algo].file?.seconds ?? 5)
       if (id === latestIr.current) setIr(sound)
     } catch {
       if (id !== latestIr.current) return
       setIr(null)
-      setIrError("Réponse impulsionnelle illisible.")
+      setIrError("Fichier audio illisible.")
     }
   }
 
   const onGenerate = () => {
     latest.current++
     setError("")
-    const f = Math.min(8000, Math.max(20, Number(hz.replace(",", ".")) || 440))
+    const f = number(hz, 20, 8000, 440)
     setHz(String(f))
-    setSource({ data: generate(shape, f, 44100), rate: 44100 })
+    const options = Object.fromEntries((SHAPE_FIELDS[shape] ?? []).map((o) => [o.key, number(extra[o.key], o.min, o.max, o.min)]))
+    setSource({ data: generate(shape, f, 44100, 3, options), rate: 44100 })
   }
 
   const heatmap = (title: string, y: string, data: Record<string, unknown>) => (
@@ -163,7 +187,14 @@ export default function AudioProcessor() {
         </div>
         <div className="space-y-2">
           <Label>Algorithme</Label>
-          <Select value={algo} onValueChange={(k) => { setAlgo(k); setParams(defaults(k)) }}>
+          <Select value={algo} onValueChange={(k) => {
+              setAlgo(k)
+              setParams(defaults(k))
+              // an uploaded file only means something to the algorithm it was chosen for
+              latestIr.current++
+              setIr(null)
+              setIrError("")
+            }}>
             <SelectTrigger aria-label="Algorithme">
               <SelectValue />
             </SelectTrigger>
@@ -181,8 +212,8 @@ export default function AudioProcessor() {
       <div className="flex flex-wrap items-end gap-4">
         <div className="space-y-2">
           <Label>Ou générer un signal</Label>
-          <Select value={shape} onValueChange={(v) => setShape(v as keyof typeof SHAPES)}>
-            <SelectTrigger aria-label="Forme du signal" className="w-44">
+          <Select value={shape} onValueChange={(v) => setShape(v as Shape)}>
+            <SelectTrigger aria-label="Forme du signal" className="w-64">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -198,18 +229,24 @@ export default function AudioProcessor() {
           <Label htmlFor="signal-hz">Fréquence (Hz, 20 à 8000)</Label>
           <Input id="signal-hz" inputMode="decimal" className="w-32" value={hz} disabled={shape === "noise"} onChange={(e) => setHz(e.target.value)} />
         </div>
+        {SHAPE_FIELDS[shape]?.map((o) => (
+          <div key={o.key} className="space-y-2">
+            <Label htmlFor={o.key}>{o.label}</Label>
+            <Input id={o.key} inputMode="decimal" className="w-32" value={extra[o.key]} onChange={(e) => setExtra((prev) => ({ ...prev, [o.key]: e.target.value }))} />
+          </div>
+        ))}
         <Button type="button" variant="outline" onClick={onGenerate}>Générer 3 s</Button>
       </div>
 
-      {algo === "convolution" && (
-        <div className="space-y-2">
-          <Label htmlFor="ir-file">Réponse impulsionnelle (facultatif, 5 s max ; sinon salle synthétique)</Label>
+      {ALGOS[algo].file && (
+        <div key={algo} className="space-y-2">
+          <Label htmlFor="ir-file">{ALGOS[algo].file?.label}</Label>
           <Input id="ir-file" type="file" accept="audio/*" onChange={(e) => onIr(e.target.files?.[0])} />
           {irError && <p className="text-sm text-destructive">{irError}</p>}
           {ir && (
             <p className="text-sm text-muted-foreground">
-              Fichier chargé : la durée de salle synthétique est ignorée.{" "}
-              <Button type="button" variant="link" className="h-auto p-0" onClick={() => setIr(null)}>Revenir à la salle synthétique</Button>
+              Fichier chargé.{" "}
+              <Button type="button" variant="link" className="h-auto p-0" onClick={() => setIr(null)}>Retirer le fichier</Button>
             </p>
           )}
         </div>
@@ -233,17 +270,23 @@ export default function AudioProcessor() {
         </div>
       </div>
 
-      {algo === "biquad" && source && (() => {
-        const r = biquadResponse(source.rate, params[0], params[1])
+      {(algo === "biquad" || algo === "fir") && source && (() => {
+        // both filters at the same cutoff: Q = 0.707 (flat biquad) and 101 taps when not the selected one
+        const iir = biquadResponse(source.rate, params[0], algo === "biquad" ? params[1] : Math.SQRT1_2)
+        const fir = firResponse(source.rate, params[0], algo === "fir" ? params[1] : 101)
         return (
           <PlotlyComponent
-            data={[{ type: "scatter", mode: "lines", x: r.freq, y: r.db }]}
+            data={[
+              { type: "scatter", mode: "lines", name: "Biquad IIR", x: iir.freq, y: iir.db },
+              { type: "scatter", mode: "lines", name: "FIR", x: fir.freq, y: fir.db },
+            ]}
             layout={{
-              title: { text: "Réponse en fréquence du filtre" },
+              title: { text: "Réponse en fréquence : IIR et FIR" },
               xaxis: { title: { text: "Fréquence (Hz)" }, type: "log" },
-              yaxis: { title: { text: "Gain (dB)" }, range: [-60, 30] },
-              height: 280,
+              yaxis: { title: { text: "Gain (dB)" }, range: [-80, 30] },
+              height: 300,
               margin: { l: 60, r: 20, b: 50, t: 40 },
+              legend: { orientation: "h", y: -0.3 },
             }}
             style={{ width: "100%" }}
           />
@@ -261,6 +304,10 @@ export default function AudioProcessor() {
           {plot("Forme d'onde", "Temps (s)", "Amplitude", [
             { name: "Original", x: before.wave.time, y: before.wave.amp },
             { name: "Résultat", x: after.wave.time, y: after.wave.amp },
+          ])}
+          {plot("Forme d'onde agrandie (20 ms, partie la plus forte)", "Temps (ms)", "Amplitude", [
+            { name: "Original", x: before.zoom.time, y: before.zoom.amp },
+            { name: "Résultat", x: after.zoom.time, y: after.zoom.amp },
           ])}
           {plot("Spectre", "Fréquence (Hz)", "Niveau (dB)", [
             { name: "Original", x: before.spectrum.freq, y: before.spectrum.db },
@@ -295,6 +342,20 @@ export default function AudioProcessor() {
               <p className="text-sm text-muted-foreground">
                 Formants (LPC) : {v.formants.length ? v.formants.map((f) => `${Math.round(f)} Hz`).join(", ") : "aucun"}
               </p>
+            </div>
+          ))}
+          <div className="grid gap-4 md:grid-cols-2">
+            {[
+              { title: "Ondelettes : original", w: before.scalogram },
+              { title: "Ondelettes : résultat", w: after.scalogram },
+            ].map(({ title, w }) => heatmap(title, "Niveau (1 = aigu)", { x: w.time, y: w.level, z: w.z, zmin: -80, zmax: 0 }))}
+          </div>
+          {[
+            { title: "original", w: before.windows },
+            { title: "résultat", w: after.windows },
+          ].map(({ title, w }) => (
+            <div key={title}>
+              {plot(`Comparaison de fenêtres (${title})`, "Fréquence (Hz)", "Niveau (dB)", w.curves.map((v) => ({ name: v.name, x: w.freq, y: v.db })))}
             </div>
           ))}
           {plot("Cepstre", "Quéfrence (ms)", "Amplitude", [
