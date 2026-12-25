@@ -6,7 +6,8 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { evaluate } from "mathjs"
+import { tableRows } from "@/lib/analysis"
+import { NumberInput } from "@/components/ui/number-input"
 import {Download, RefreshCw} from "lucide-react"
 
 interface DataTableViewProps {
@@ -29,8 +30,6 @@ export default function DataTableView({ functionExpression }: DataTableViewProps
     }
 
     try {
-      const data: { x: number; y: number }[] = []
-
       // Validate step to avoid infinite loops
       if (step <= 0) {
         setError("Le pas doit être supérieur à 0")
@@ -38,21 +37,12 @@ export default function DataTableView({ functionExpression }: DataTableViewProps
       }
 
       // Limit number of points to prevent performance issues
-      const numPoints = Math.floor((endValue - startValue) / step) + 1
-      if (numPoints > 1000) {
+      if (Math.floor((endValue - startValue) / step) + 1 > 1000) {
         setError("Trop de points (max: 1000). Augmentez le pas ou réduisez la plage.")
         return
       }
 
-        for (let x = startValue; x <= endValue; x += step) {
-          try {
-            const roundedX = Number(x.toFixed(precision))
-            const y = evaluate(functionExpression, { x: roundedX })
-            data.push({ x: roundedX, y: Number(y.toFixed(precision)) })
-          } catch {
-            // Skip values that cause evaluation errors
-          }
-        }
+      const data = tableRows(functionExpression, startValue, endValue, step, precision)
 
       setTableData(data)
       setError("")
@@ -102,45 +92,29 @@ export default function DataTableView({ functionExpression }: DataTableViewProps
             <div className="grid grid-cols-3 gap-2">
               <div>
                 <Label className="text-xs">Début</Label>
-                <Input
-                  type="number"
-                  value={startValue}
-                  onChange={(e) => setStartValue(Number(e.target.value))}
+                <NumberInput value={startValue} onValueChange={setStartValue}
                   className="mt-1"
                 />
               </div>
               <div>
                 <Label className="text-xs">Fin</Label>
-                <Input
-                  type="number"
-                  value={endValue}
-                  onChange={(e) => setEndValue(Number(e.target.value))}
+                <NumberInput value={endValue} onValueChange={setEndValue}
                   className="mt-1"
                 />
               </div>
               <div>
                 <Label className="text-xs">Pas</Label>
-                <Input
-                  type="number"
-                  value={step}
-                  onChange={(e) => setStep(Number(e.target.value))}
+                <NumberInput value={step} onValueChange={setStep}
                   className="mt-1"
-                  min="0.01"
-                  step="0.01"
                 />
               </div>
             </div>
 
             <div>
               <Label className="text-xs">Précision décimale</Label>
-              <Input
-                type="number"
-                value={precision}
-                onChange={(e) => setPrecision(Number(e.target.value))}
-                className="mt-1"
-                min="0"
-                max="10"
-              />
+              <NumberInput value={precision} onValueChange={setPrecision}
+                  className="mt-1"
+                />
             </div>
 
             <div className="flex space-x-2">

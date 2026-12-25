@@ -5,49 +5,10 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { derivative, simplify, evaluate } from "mathjs"
-
-// mathjs has no symbolic `integrate`; approximate the definite integral numerically.
-function trapezoidalIntegral(expr: string, variable: string, a: number, b: number, steps = 1000) {
-  const h = (b - a) / steps
-  let sum = (evaluate(expr, { [variable]: a }) + evaluate(expr, { [variable]: b })) / 2
-  for (let i = 1; i < steps; i++) {
-    sum += evaluate(expr, { [variable]: a + i * h })
-  }
-  return sum * h
-}
-
-// No symbolic solver either; find critical points by sampling the derivative
-// and flagging sign changes (same approach as function-visualizer.tsx).
-function findCriticalPoints(derivativeExpr: string, variable: string, a: number, b: number, steps = 500) {
-  const points: number[] = []
-  const h = (b - a) / steps
-  let prevX = a
-  let prevD = evaluate(derivativeExpr, { [variable]: prevX })
-
-  for (let i = 1; i <= steps; i++) {
-    const x = a + i * h
-    const d = evaluate(derivativeExpr, { [variable]: x })
-
-    if (
-      typeof prevD === "number" && Number.isFinite(prevD) &&
-      typeof d === "number" && Number.isFinite(d) &&
-      prevD * d <= 0 && !(prevD === 0 && d === 0)
-    ) {
-      const point = Number(((prevX + x) / 2).toFixed(4))
-      // Skip near-duplicates: a sign change straddling the grid can trip two
-      // adjacent steps for the same root.
-      if (points.length === 0 || Math.abs(point - points[points.length - 1]) > h * 1.5) {
-        points.push(point)
-      }
-    }
-
-    prevX = x
-    prevD = d
-  }
-
-  return points
-}
+import { derivative, simplify } from "mathjs"
+import { compileReal, integrate, signChanges } from "@/lib/analysis"
+import { ordered } from "@/lib/utils"
+import { NumberInput } from "@/components/ui/number-input"
 
 interface AnalysisResult {
   original: string
@@ -83,20 +44,23 @@ export default function AnalysePage() {
       const simplifiedDerivative = simplify(derivativeExpr).toString()
       const simplifiedSecondDerivative = simplify(secondDerivativeExpr).toString()
 
+      // no symbolic solver or integrator in mathjs: both are computed numerically
+      const [lo, hi] = ordered(xRange)
       let criticalPoints: string
       try {
-        const points = findCriticalPoints(derivativeExpr, variable, xRange[0], xRange[1])
+        const slope = compileReal(derivativeExpr, variable)
+        const points = signChanges(slope, lo, hi, 500).map((x) => Number(x.toFixed(4)))
         criticalPoints =
           points.length > 0
             ? points.map((x) => `${variable} ≈ ${x}`).join(", ")
-            : `Aucun point critique trouvé sur [${xRange[0]}, ${xRange[1]}]`
+            : `Aucun point critique trouvé sur [${lo}, ${hi}]`
       } catch {
         criticalPoints = "Impossible à calculer les points critiques"
       }
 
-      let definiteIntegral = "Non calculé"
+      let definiteIntegral: string
       try {
-        definiteIntegral = trapezoidalIntegral(functionInput, variable, -1, 1).toFixed(6)
+        definiteIntegral = integrate(compileReal(functionInput, variable), -1, 1)?.toFixed(6) ?? "Non définie ou divergente"
       } catch {
         definiteIntegral = "Impossible à calculer numériquement"
       }
@@ -109,7 +73,7 @@ export default function AnalysePage() {
         secondDerivative: secondDerivativeExpr,
         simplifiedSecondDerivative,
         criticalPoints,
-        criticalPointsRange: `[${xRange[0]}, ${xRange[1]}]`,
+        criticalPointsRange: `[${ordered(xRange)[0]}, ${ordered(xRange)[1]}]`,
         definiteIntegral,
       })
     } catch (_e) {
@@ -143,21 +107,11 @@ export default function AnalysePage() {
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <Label htmlFor="range-min">Plage min</Label>
-                  <Input
-                    id="range-min"
-                    type="number"
-                    value={xRange[0]}
-                    onChange={(e) => setXRange([Number(e.target.value), xRange[1]])}
-                  />
+                  <NumberInput id="range-min" value={xRange[0]} onValueChange={(v) => setXRange([v, xRange[1]])} />
                 </div>
                 <div>
                   <Label htmlFor="range-max">Plage max</Label>
-                  <Input
-                    id="range-max"
-                    type="number"
-                    value={xRange[1]}
-                    onChange={(e) => setXRange([xRange[0], Number(e.target.value)])}
-                  />
+                  <NumberInput id="range-max" value={xRange[1]} onValueChange={(v) => setXRange([xRange[0], v])} />
                 </div>
               </div>
 

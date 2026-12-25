@@ -320,22 +320,25 @@ const zoomWithEnvelope = (data: Float32Array, rate: number) => {
   return { time, amp, envelope: envelopeOf(Float32Array.from(amp)) }
 }
 
-const analyse = ({ data, rate }: Sound) => ({
-  wave: envelope(data, rate),
-  spectrum: spectrumDb(data, rate),
-  spectrogram: spectrogram(data, rate),
-  pitch: detectPitch(data, rate),
-  mfcc: mfcc(data, rate),
-  tempo: detectTempo(data, rate),
-  voice: voiceAnalysis(data, rate),
-  windows: windowComparison(data, rate),
-  zoom: zoomWithEnvelope(data, rate),
-  cqt: (({ time, notes, z }) => ({ time, notes, z }))(constantQ(data, rate)),
-  chords: detectChords(data, rate),
-  dtmf: detectDtmf(data, rate),
-  message: revealMessage(data),
-  scalogram: scalogram(data, rate),
-})
+const analyse = ({ data, rate }: Sound) => {
+  const cqt = constantQ(data, rate)
+  return {
+    wave: envelope(data, rate),
+    spectrum: spectrumDb(data, rate),
+    spectrogram: spectrogram(data, rate),
+    pitch: detectPitch(data, rate),
+    mfcc: mfcc(data, rate),
+    tempo: detectTempo(data, rate),
+    voice: voiceAnalysis(data, rate),
+    windows: windowComparison(data, rate),
+    zoom: zoomWithEnvelope(data, rate),
+    cqt: (({ time, notes, z }) => ({ time, notes, z }))(cqt),
+    chords: detectChords(data, rate, cqt),
+    dtmf: detectDtmf(data, rate),
+    message: revealMessage(data),
+    scalogram: scalogram(data, rate),
+  }
+}
 
 // Linear resampling, so an impulse response recorded at another rate keeps its duration.
 const resample = (s: Sound, rate: number) => (s.rate === rate ? s.data : changeSpeed(s.data, s.rate / rate))

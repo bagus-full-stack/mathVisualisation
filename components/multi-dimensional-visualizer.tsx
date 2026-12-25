@@ -9,7 +9,7 @@ import { clampSteps, ordered } from "@/lib/utils"
 import { Label } from "@/components/ui/label"
 import { Slider } from "@/components/ui/slider"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { evaluate, parse } from "mathjs"
+import { parse } from "mathjs"
 import { PlusCircle, MinusCircle, RefreshCw, Download } from "lucide-react"
 import PlotlyComponent from "@/components/plotly-component"
 
@@ -42,7 +42,6 @@ export default function MultiDimensionalVisualizer() {
   const [visualizationMethod, setVisualizationMethod] = useState<VisualizationMethod>("slice")
   const [animationSpeed, setAnimationSpeed] = useState(500) // ms
   const [isAnimating, setIsAnimating] = useState(false)
-  const [animationInterval, setAnimationInterval] = useState<NodeJS.Timeout | null>(null)
 
   // Plot data
   const [plotData, setPlotData] = useState<Record<string, unknown>[]>([])
@@ -82,11 +81,8 @@ export default function MultiDimensionalVisualizer() {
     setDimensions(newDimensions)
 
     // Update visible dimensions if needed
-    if (visibleDimensions.includes(dimensions[dimensions.length - 1].name)) {
-      const newVisible = [...visibleDimensions]
-      newVisible.pop()
-      setVisibleDimensions(newVisible)
-    }
+    const removed = dimensions[dimensions.length - 1].name
+    setVisibleDimensions((prev) => prev.filter((name) => name !== removed))
   }
 
   // Update dimension value (for sliders)
@@ -111,48 +107,40 @@ export default function MultiDimensionalVisualizer() {
     setDimensions(newDimensions)
   }
 
+  const animated = dimensions.find((d) => !visibleDimensions.includes(d.name))?.name
+
   // Toggle animation
   const toggleAnimation = () => {
-    if (isAnimating) {
-      // Stop animation
-      if (animationInterval) {
-        clearInterval(animationInterval)
-        setAnimationInterval(null)
-      }
-      setIsAnimating(false)
-    } else {
-      // Start animation
-      const animatedDimension = dimensions.find((d) => !visibleDimensions.includes(d.name))
-
-      if (!animatedDimension) {
-        setError("Aucune dimension disponible pour l'animation")
-        return
-      }
-
-      let frame = 0
-      const interval = setInterval(() => {
-        frame = (frame + 1) % clampSteps(animatedDimension.steps)
-
-        // Update the dimension value based on the frame
-        const dimIndex = dimensions.findIndex((d) => d.name === animatedDimension.name)
-        const newValue =
-          ordered([animatedDimension.min, animatedDimension.max])[0] +
-          (frame / (clampSteps(animatedDimension.steps) - 1)) *
-            (ordered([animatedDimension.min, animatedDimension.max])[1] - ordered([animatedDimension.min, animatedDimension.max])[0])
-
-        updateDimensionValue(dimIndex, newValue)
-      }, animationSpeed)
-
-      setAnimationInterval(interval)
-      setIsAnimating(true)
+    if (!isAnimating && !animated) {
+      setError("Aucune dimension disponible pour l'animation")
+      return
     }
+    setIsAnimating(!isAnimating)
   }
+
+  // The timer only depends on what is animated, so redrawing does not stop it
+  useEffect(() => {
+    if (!isAnimating || !animated || visualizationMethod !== "animation") return
+    let frame = 0
+    const interval = setInterval(() => {
+      setDimensions((prev) =>
+        prev.map((d) => {
+          if (d.name !== animated) return d
+          const steps = clampSteps(d.steps)
+          const [lo, hi] = ordered([d.min, d.max])
+          frame = (frame + 1) % steps
+          return { ...d, value: lo + (frame / (steps - 1)) * (hi - lo) }
+        }),
+      )
+    }, animationSpeed)
+    return () => clearInterval(interval)
+  }, [isAnimating, animated, animationSpeed, visualizationMethod])
 
   // Generate plot data based on the selected visualization method
   const generatePlotMemoized = useCallback(() => {
     try {
       // Validate function
-      parse(functionExpression)
+      const compiled = parse(functionExpression).compile()
 
       // Determine which dimensions are visible and which are fixed
       const fixedDimensions = dimensions.filter((d) => !visibleDimensions.includes(d.name))
@@ -165,14 +153,16 @@ export default function MultiDimensionalVisualizer() {
       // Create variable values for plotting
       const dimValues: Record<string, number[]> = {}
 
+      // the 3D point clouds grow with the cube of the grid size
+      const limit = visibleDimensions.length === 3 && (visualizationMethod === "color" || visualizationMethod === "projection") ? 60 : 200
+
       // Generate values for visible dimensions
       visibleDimensions.forEach((name) => {
         const dim = dimensions.find((d) => d.name === name)
         if (dim) {
-          dimValues[name] = Array.from(
-            { length: clampSteps(dim.steps) },
-            (_, i) => ordered([dim.min, dim.max])[0] + (i / (clampSteps(dim.steps) - 1)) * (ordered([dim.min, dim.max])[1] - ordered([dim.min, dim.max])[0]),
-          )
+          const [lo, hi] = ordered([dim.min, dim.max])
+          const steps = Math.min(limit, clampSteps(dim.steps))
+          dimValues[name] = Array.from({ length: steps }, (_, i) => lo + (i / (steps - 1)) * (hi - lo))
         }
       })
 
@@ -201,7 +191,7 @@ export default function MultiDimensionalVisualizer() {
             variables[yName] = yValues[i]
 
             try {
-              row.push(evaluate(functionExpression, variables))
+              row.push(compiled.evaluate(variables))
             } catch {
               row.push(Number.NaN)
             }
@@ -239,7 +229,7 @@ export default function MultiDimensionalVisualizer() {
 
         // For 3D visualization, we have several options:
 
-        if (visualizationMethod === "slice") {
+        if (visualizationMethod === "slice" || visualizationMethod === "animation") {
           // 3D surface plot (slice through higher dimensions)
           const surfaceZ: number[][] = []
 
@@ -252,7 +242,7 @@ export default function MultiDimensionalVisualizer() {
               variables[zName] = zValues[Math.floor(zValues.length / 2)] // Middle slice
 
               try {
-                row.push(evaluate(functionExpression, variables))
+                row.push(compiled.evaluate(variables))
               } catch {
                 row.push(Number.NaN)
               }
@@ -293,7 +283,7 @@ export default function MultiDimensionalVisualizer() {
                 variables[zName] = zValues[k]
 
                 try {
-                  const value = evaluate(functionExpression, variables)
+                  const value = compiled.evaluate(variables)
                   points.push({ x: xValues[i], y: yValues[j], z: zValues[k], value })
                 } catch {
                   // Skip invalid points
@@ -334,7 +324,7 @@ export default function MultiDimensionalVisualizer() {
                 variables[zName] = zValues[k]
 
                 try {
-                  const value = evaluate(functionExpression, variables)
+                  const value = compiled.evaluate(variables)
                   // Only show points near a specific isosurface value
                   const isoValue = 0
                   const threshold = 0.5
@@ -392,13 +382,7 @@ export default function MultiDimensionalVisualizer() {
   // Update plot when dimensions or visualization method changes
   useEffect(() => {
     generatePlotMemoized()
-
-    return () => {
-      if (animationInterval) {
-        clearInterval(animationInterval)
-      }
-    }
-  }, [generatePlotMemoized, animationInterval])
+  }, [generatePlotMemoized])
 
   // Handle dimension selection change
   const handleVisibleDimensionsChange = (selected: string[]) => {
@@ -570,27 +554,6 @@ export default function MultiDimensionalVisualizer() {
               </div>
 
               <div className="mt-4">
-                {/*<Button*/}
-                {/*  variant="outline"*/}
-                {/*  className="w-full"*/}
-                {/*  onClick={() => {*/}
-                {/*    // Export current visualization as PNG*/}
-                {/*    const plotElement = document.querySelector(".js-plotly-plot") as HTMLElement*/}
-                {/*    if (plotElement) {*/}
-                {/*      // @ts-expect-error - Plotly is attached to the element*/}
-                {/*      const plotlyInstance = plotElement._fullLayout._glplot*/}
-                {/*      if (plotlyInstance) {*/}
-                {/*        // @ts-expect-error - toImage is a Plotly method*/}
-                {/*        Plotly.toImage(plotElement, { format: "png", width: 800, height: 600 }).then((dataUrl) => {*/}
-                {/*          const link = document.createElement("a")*/}
-                {/*          link.href = dataUrl*/}
-                {/*          link.download = `multidim-${new Date().toISOString().slice(0, 10)}.png`*/}
-                {/*          link.click()*/}
-                {/*        })*/}
-                {/*      }*/}
-                {/*    }*/}
-                {/*  }}*/}
-                {/*>*/}
                 <Button
                     variant="outline"
                     className="w-full"

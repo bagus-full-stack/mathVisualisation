@@ -205,8 +205,8 @@ export function constantQ(x: Float32Array, sampleRate: number, columns = 150) {
 }
 
 // Chromagram (energy per pitch class) and the major or minor triad closest to each column.
-export function detectChords(x: Float32Array, sampleRate: number) {
-  const { time, magnitude } = constantQ(x, sampleRate)
+export function detectChords(x: Float32Array, sampleRate: number, cqt = constantQ(x, sampleRate)) {
+  const { time, magnitude } = cqt
   const chroma = NOTES.map((_, p) => time.map((_, c) => magnitude.reduce((sum, row, i) => (i % 12 === p ? sum + row[c] ** 2 : sum), 0)))
   const labels = time.map((_, c) => {
     // averaged with the neighbouring columns to ride over attacks

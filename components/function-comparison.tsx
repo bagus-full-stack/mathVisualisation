@@ -8,7 +8,7 @@ import { NumberInput } from "@/components/ui/number-input"
 import { ordered } from "@/lib/utils"
 import { Label } from "@/components/ui/label"
 import { PlusCircle, Trash2 } from "lucide-react"
-import { evaluate } from "mathjs"
+import { sample } from "@/lib/analysis"
 import { Badge } from "@/components/ui/badge"
 import PlotlyComponent from "@/components/plotly-component"
 
@@ -77,29 +77,14 @@ export default function FunctionComparison() {
 
     return functions
       .filter((f) => f.active && f.expression.trim() !== "")
-      .map((f) => {
-        try {
-          const yValues = xValues.map((x) => {
-            try {
-              return evaluate(f.expression, { x })
-            } catch {
-              return null
-            }
-          })
-
-          return {
-            x: xValues,
-            y: yValues,
-            type: "scatter",
-            mode: "lines",
-            name: f.expression,
-            line: { color: f.color, width: 2 },
-          }
-        } catch {
-          return null
-        }
-      })
-      .filter((d): d is NonNullable<typeof d> => d !== null)
+      .map((f) => ({
+        x: xValues,
+        y: sample(f.expression, xValues),
+        type: "scatter",
+        mode: "lines",
+        name: f.expression,
+        line: { color: f.color, width: 2 },
+      }))
   }, [functions, xRange])
 
   // Update range values

@@ -12,6 +12,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { ZoomIn, ZoomOut, RotateCcw, Save, Share2, Check, Info, History } from "lucide-react"
 import { evaluate, derivative, parse } from "mathjs"
 import PlotlyComponent from "@/components/plotly-component"
+import { sample } from "@/lib/analysis"
 import { exportPlotlyImage } from "@/lib/plotly-utils"
 
 interface FunctionVisualizerProps {
@@ -70,13 +71,7 @@ export default function FunctionVisualizer({ mode }: FunctionVisualizerProps) {
       if (mode === "2d") {
         // Generate 2D plot
         const xValues = generateRange(...ordered(xRange), 100)
-        const yValues = xValues.map((x) => {
-          try {
-            return evaluate(functionInput, { x })
-          } catch {
-            return null
-          }
-        })
+        const yValues = sample(functionInput, xValues)
 
         // Calculate derivative for analysis
         try {
@@ -209,15 +204,11 @@ export default function FunctionVisualizer({ mode }: FunctionVisualizerProps) {
         })
       }
 
-      // Add to history
-      if (!history.includes(functionInput)) {
-        setHistory((prev) => [functionInput, ...prev].slice(0, 10))
-      }
     } catch (_e) {
       setError("Erreur: Fonction invalide ou impossible à évaluer")
       console.error(_e)
     }
-  }, [functionInput, xRange, yRange, yAuto, zRange, mode, history])
+  }, [functionInput, xRange, yRange, yAuto, zRange, mode])
 
   // Validate function syntax
   const validateFunction = (input: string) => {
@@ -243,8 +234,12 @@ export default function FunctionVisualizer({ mode }: FunctionVisualizerProps) {
     setError("")
   }
 
+  // Only deliberate choices are remembered, not every keystroke
+  const remember = (value: string) => setHistory((prev) => [value, ...prev.filter((f) => f !== value)].slice(0, 10))
+
   // Handle example selection
   const handleExampleSelect = (value: string) => {
+    remember(value)
     setFunctionInput(value)
     setError("")
   }
@@ -423,7 +418,7 @@ export default function FunctionVisualizer({ mode }: FunctionVisualizerProps) {
                   </div>
               )}
 
-              <Button onClick={generatePlot} className="w-full" disabled={!validateFunction(functionInput)}>
+              <Button onClick={() => { remember(functionInput); generatePlot() }} className="w-full" disabled={!validateFunction(functionInput)}>
                 Générer le graphique
               </Button>
 

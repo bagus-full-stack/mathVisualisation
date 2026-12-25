@@ -9,6 +9,7 @@ import { Slider } from "@/components/ui/slider"
 import { Switch } from "@/components/ui/switch"
 import { evaluate, derivative, parse } from "mathjs"
 import type { Data } from "plotly.js"
+import { sample } from "@/lib/analysis"
 import PlotlyComponent from "@/components/plotly-component"
 
 interface TangentVisualizerProps {
@@ -67,13 +68,7 @@ export default function TangentVisualizer({ functionExpression }: TangentVisuali
 
       const xValues = Array.from({ length: 1000 }, (_, i) => ordered(xRange)[0] + (i / 999) * (ordered(xRange)[1] - ordered(xRange)[0]))
 
-      const yValues = xValues.map((x) => {
-        try {
-          return evaluate(functionExpression, { x })
-        } catch {
-          return null
-        }
-      })
+      const yValues = sample(functionExpression, xValues)
 
       const data: Data[] = [
         {

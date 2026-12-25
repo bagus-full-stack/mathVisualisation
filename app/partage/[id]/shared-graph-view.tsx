@@ -1,7 +1,7 @@
 "use client"
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import { evaluate } from "mathjs"
+import { sample } from "@/lib/analysis"
 import PlotlyComponent from "@/components/plotly-component"
 
 interface SharedGraphViewProps {
@@ -15,20 +15,15 @@ export default function SharedGraphView({ title, description, functionExpression
   const plotData = [
     {
       x: xValues,
-      y: xValues.map((x) => {
-        try {
-          return evaluate(functionExpression, { x })
-        } catch {
-          return null
-        }
-      }),
+      y: sample(functionExpression, xValues),
       type: "scatter",
       mode: "lines",
       line: { color: "rgb(13, 148, 136)", width: 2 },
     },
   ]
   const plotLayout = {
-    title: title || `f(x) = ${functionExpression}`,
+    // never the user title: Plotly would turn an <a href> in it into a link
+    title: `f(x) = ${functionExpression}`,
     autosize: true,
     height: 500,
     margin: { l: 50, r: 50, b: 50, t: 50, pad: 4 },

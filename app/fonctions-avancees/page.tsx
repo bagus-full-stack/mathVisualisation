@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { NumberInput } from "@/components/ui/number-input"
 
 // Each tab is only needed once selected; splitting avoids loading all
 // four (each with their own Plotly usage) on the initial page load.
@@ -47,23 +48,11 @@ export default function FonctionsAvanceesPage() {
               <div className="flex flex-row gap-4">
                 <div>
                   <Label htmlFor="xmin">Plage X min</Label>
-                  <Input
-                    id="xmin"
-                    type="number"
-                    value={xRange[0]}
-                    onChange={(e) => setXRange([Number(e.target.value), xRange[1]])}
-                    className="mt-1"
-                  />
+                  <NumberInput id="xmin" value={xRange[0]} onValueChange={(v) => setXRange([v, xRange[1]])} className="mt-1" />
                 </div>
                 <div>
                   <Label htmlFor="xmax">Plage X max</Label>
-                  <Input
-                    id="xmax"
-                    type="number"
-                    value={xRange[1]}
-                    onChange={(e) => setXRange([xRange[0], Number(e.target.value)])}
-                    className="mt-1"
-                  />
+                  <NumberInput id="xmax" value={xRange[1]} onValueChange={(v) => setXRange([xRange[0], v])} className="mt-1" />
                 </div>
               </div>
             </div>

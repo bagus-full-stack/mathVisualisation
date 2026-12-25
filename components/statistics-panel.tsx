@@ -3,7 +3,9 @@
 import { useState, useEffect, useCallback } from "react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Label } from "@/components/ui/label"
-import { evaluate, derivative } from "mathjs"
+import { derivative } from "mathjs"
+import { compileReal, linspace, monotonicity, signChanges } from "@/lib/analysis"
+import { ordered } from "@/lib/utils"
 
 interface StatisticsPanelProps {
   functionExpression: string
@@ -34,127 +36,32 @@ export default function StatisticsPanel({ functionExpression, xRange }: Statisti
 
   const calculateStatistics = useCallback(() => {
     try {
-      // Generate points
-      const numPoints = 1000
-      const xValues = Array.from(
-        { length: numPoints },
-        (_, i) => xRange[0] + (i / (numPoints - 1)) * (xRange[1] - xRange[0]),
-      )
+      const [lo, hi] = ordered(xRange)
+      const xValues = linspace(lo, hi, 1000)
+      const f = compileReal(functionExpression)
 
-      // Only keep real, finite results - domain-restricted functions (sqrt, log...)
-      // return a mathjs Complex outside their domain, which has no .toFixed and
-      // would otherwise crash the average/min/max calculation below.
-      const points = xValues
-        .map((x) => {
-          try {
-            const y = evaluate(functionExpression, { x })
-            return typeof y === "number" && Number.isFinite(y) ? { x, y } : null
-          } catch {
-            return null
-          }
-        })
-        .filter((p): p is { x: number; y: number } => p !== null)
+      // Only real, finite results: outside their domain sqrt or log give complex numbers
+      const points = xValues.flatMap((x) => {
+        const y = f(x)
+        return y === null ? [] : [{ x, y }]
+      })
 
       if (points.length === 0) {
         throw new Error("Aucune valeur valide calculée")
       }
 
-      const yValues = points.map((p) => p.y)
-
       // Find min and max
-      let minY = Number.POSITIVE_INFINITY
-      let maxY = Number.NEGATIVE_INFINITY
-      let minX = xRange[0]
-      let maxX = xRange[0]
+      const { x: minX, y: minY } = points.reduce((a, b) => (b.y < a.y ? b : a))
+      const { x: maxX, y: maxY } = points.reduce((a, b) => (b.y > a.y ? b : a))
+      const average = points.reduce((sum, p) => sum + p.y, 0) / points.length
 
-      points.forEach(({ x, y }) => {
-        if (y < minY) {
-          minY = y
-          minX = x
-        }
-        if (y > maxY) {
-          maxY = y
-          maxX = x
-        }
-      })
-
-      // Calculate average
-      const average = yValues.reduce((sum, y) => sum + y, 0) / yValues.length
-
-      // Find critical points and inflection points
       const derivativeExpr = derivative(functionExpression, "x").toString()
       const secondDerivativeExpr = derivative(derivativeExpr, "x").toString()
-
-      const increasing: [number, number][] = []
-      const decreasing: [number, number][] = []
-      let currentInterval: [number, number] | null = null
-      let currentType: "increasing" | "decreasing" | null = null
-
-      // Find intervals of increase and decrease
-      for (let i = 0; i < xValues.length - 1; i++) {
-        const x1 = xValues[i]
-        const x2 = xValues[i + 1]
-
-        try {
-          const d1 = evaluate(derivativeExpr, { x: x1 })
-          const d2 = evaluate(derivativeExpr, { x: x2 })
-
-          // If derivative changes sign, we've found a critical point
-          if (d1 * d2 <= 0 && d1 !== 0 && d2 !== 0) {
-            // End previous interval if we had one
-            if (currentInterval && currentType) {
-              currentInterval[1] = x1
-              if (currentType === "increasing") {
-                increasing.push([...currentInterval])
-              } else {
-                decreasing.push([...currentInterval])
-              }
-            }
-
-            // Start new interval
-            currentInterval = [x1, 0]
-            currentType = d2 > 0 ? "increasing" : "decreasing"
-          } else if (currentInterval === null) {
-            // Start initial interval
-            currentInterval = [x1, 0]
-            currentType = d1 > 0 ? "increasing" : "decreasing"
-          }
-        } catch {
-          // Skip if we can't evaluate derivative
-        }
-      }
-
-      // Close final interval
-      if (currentInterval && currentType) {
-        currentInterval[1] = xValues[xValues.length - 1]
-        if (currentType === "increasing") {
-          increasing.push([...currentInterval])
-        } else {
-          decreasing.push([...currentInterval])
-        }
-      }
-
-      // Find inflection points (where second derivative is zero)
-      const inflectionPoints: { x: number; y: number }[] = []
-      for (let i = 0; i < xValues.length - 1; i++) {
-        const x1 = xValues[i]
-        const x2 = xValues[i + 1]
-
-        try {
-          const sd1 = evaluate(secondDerivativeExpr, { x: x1 })
-          const sd2 = evaluate(secondDerivativeExpr, { x: x2 })
-
-          // If second derivative changes sign, we've found an inflection point
-          if (sd1 * sd2 <= 0 && sd1 !== 0 && sd2 !== 0) {
-            // Approximate the inflection point as the midpoint
-            const xInflection = (x1 + x2) / 2
-            const yInflection = evaluate(functionExpression, { x: xInflection })
-            inflectionPoints.push({ x: xInflection, y: yInflection })
-          }
-        } catch {
-          // Skip if we can't evaluate second derivative
-        }
-      }
+      const { increasing, decreasing } = monotonicity(compileReal(derivativeExpr), xValues)
+      const inflectionPoints = signChanges(compileReal(secondDerivativeExpr), lo, hi, 999).flatMap((x) => {
+        const y = f(x)
+        return y === null ? [] : [{ x, y }]
+      })
 
       // Format intervals for display
       const formatIntervals = (intervals: [number, number][]) => {
@@ -166,7 +73,7 @@ export default function StatisticsPanel({ functionExpression, xRange }: Statisti
         max: { x: maxX, y: maxY },
         average,
         inflectionPoints,
-        domain: `[${xRange[0]}, ${xRange[1]}]`,
+        domain: `[${lo}, ${hi}]`,
         range: `[${minY.toFixed(2)}, ${maxY.toFixed(2)}]`,
         increasing: formatIntervals(increasing),
         decreasing: formatIntervals(decreasing),
@@ -225,21 +132,21 @@ export default function StatisticsPanel({ functionExpression, xRange }: Statisti
           <div>
             <Label className="font-medium">Moyenne de f(x)</Label>
             <div className="p-2 bg-muted rounded-md mt-1">
-              {stats.average ? stats.average.toFixed(4) : "Non calculé"}
+              {stats.average !== null ? stats.average.toFixed(4) : "Non calculé"}
             </div>
           </div>
 
           <div className="md:col-span-2">
             <Label className="font-medium">Intervalles de croissance</Label>
             <div className="p-2 bg-muted rounded-md mt-1">
-              {stats.increasing.length > 0 ? stats.increasing.join(", ") : "Non calculés"}
+              {stats.increasing.length > 0 ? stats.increasing.join(", ") : "Aucun"}
             </div>
           </div>
 
           <div className="md:col-span-2">
             <Label className="font-medium">Intervalles de décroissance</Label>
             <div className="p-2 bg-muted rounded-md mt-1">
-              {stats.decreasing.length > 0 ? stats.decreasing.join(", ") : "Non calculés"}
+              {stats.decreasing.length > 0 ? stats.decreasing.join(", ") : "Aucun"}
             </div>
           </div>
 

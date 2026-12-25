@@ -7,7 +7,7 @@ import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { Share2, Copy, Download } from "lucide-react"
 import {Input} from "@/components/ui/input";
-import { evaluate } from "mathjs"
+import { sample } from "@/lib/analysis"
 import PlotlyComponent from "@/components/plotly-component"
 import { exportPlotlyImage } from "@/lib/plotly-utils"
 
@@ -23,13 +23,7 @@ export default function PartagePage() {
   const plotData = [
     {
       x: xValues,
-      y: xValues.map((x) => {
-        try {
-          return evaluate(functionExpression, { x })
-        } catch {
-          return null
-        }
-      }),
+      y: sample(functionExpression, xValues),
       type: "scatter",
       mode: "lines",
       line: { color: "rgb(13, 148, 136)", width: 2 },

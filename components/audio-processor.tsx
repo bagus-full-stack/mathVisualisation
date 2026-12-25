@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Label } from "@/components/ui/label"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { useWorker } from "@/lib/use-worker"
 import { Input } from "@/components/ui/input"
 import { Slider } from "@/components/ui/slider"
 import PlotlyComponent from "@/components/plotly-component"
@@ -73,27 +75,7 @@ function useWavUrl(sound: Sound | null) {
   return url
 }
 
-// One worker per job: a newer job terminates the previous one, so stale computations never pile up.
-function useWorker(job: Job | null) {
-  const [state, setState] = useState<{ job: Job; out: Computed | null }>()
-  useEffect(() => {
-    if (!job) return
-    const worker = new Worker(new URL("../lib/audio.worker.ts", import.meta.url))
-    worker.onmessage = (e: MessageEvent<Computed>) => {
-      setState({ job, out: e.data })
-      worker.terminate()
-    }
-    worker.onerror = () => {
-      setState({ job, out: null })
-      worker.terminate()
-    }
-    worker.postMessage(job)
-    return () => worker.terminate()
-  }, [job])
-  const done = state?.job === job
-  // the previous output stays on screen while the next one is computed
-  return { out: state?.out ?? null, busy: !!job && !done, failed: !!job && done && !state?.out }
-}
+const createWorker = () => new Worker(new URL("../lib/audio.worker.ts", import.meta.url))
 
 export default function AudioProcessor() {
   const [source, setSource] = useState<Sound | null>(null)
@@ -110,8 +92,8 @@ export default function AudioProcessor() {
   const [hz, setHz] = useState("440")
   const [extra, setExtra] = useState({ harmonics: "9", ratio: "2", index: "3" })
 
-  const original = useWorker(useMemo(() => (source ? { source } : null), [source]))
-  const processed = useWorker(useMemo(() => (source ? { source, effect: { algo, params, ir, text } } : null), [source, algo, params, ir, text]))
+  const original = useWorker<Job, Computed>(createWorker, useMemo(() => (source ? { source } : null), [source]))
+  const processed = useWorker<Job, Computed>(createWorker, useMemo(() => (source ? { source, effect: { algo, params, ir, text } } : null), [source, algo, params, ir, text]))
   const before = original.out?.analysis
   const after = processed.out?.analysis
   const busy = original.busy || processed.busy
@@ -322,6 +304,8 @@ export default function AudioProcessor() {
       </p>
       {(original.failed || processed.failed) && <p className="text-sm text-destructive">Le calcul a échoué.</p>}
 
+      {processed.out?.sound.data.length === 0 && <p className="text-sm text-destructive">Résultat vide : tout le son a été retiré.</p>}
+
       {before && after && (
         <>
           <p className="text-sm">Tempo estimé — original : {bpm(before.tempo)} ; résultat : {bpm(after.tempo)}</p>
@@ -334,6 +318,15 @@ export default function AudioProcessor() {
               {label} — original : {a || "aucun"} ; résultat : {b || "aucun"}
             </p>
           ))}
+          <Tabs defaultValue="signal">
+          <TabsList className="flex h-auto flex-wrap">
+            <TabsTrigger value="signal">Signal</TabsTrigger>
+            <TabsTrigger value="notes">Notes</TabsTrigger>
+            <TabsTrigger value="spectrum">Spectre</TabsTrigger>
+            <TabsTrigger value="voice">Voix</TabsTrigger>
+            <TabsTrigger value="advanced">Avancé</TabsTrigger>
+          </TabsList>
+          <TabsContent value="signal" className="space-y-4">
           {plot("Forme d'onde", "Temps (s)", "Amplitude", [
             { name: "Original", x: before.wave.time, y: before.wave.amp },
             { name: "Résultat", x: after.wave.time, y: after.wave.amp },
@@ -344,6 +337,8 @@ export default function AudioProcessor() {
             { name: "Enveloppe de Hilbert (résultat)", x: after.zoom.time, y: after.zoom.envelope },
           ])}
           <FourierBuildUp time={before.zoom.time} amp={before.zoom.amp} />
+          </TabsContent>
+          <TabsContent value="notes" className="space-y-4">
           <div className="grid gap-4 md:grid-cols-2">
             {[
               { title: "Q constant : original", q: before.cqt },
@@ -354,6 +349,8 @@ export default function AudioProcessor() {
               { title: "Chromagramme : résultat", q: after.chords },
             ].map(({ title, q }) => heatmap(title, "Note", { x: q.time, y: q.notes, z: q.z, zmin: 0, zmax: 1 }))}
           </div>
+          </TabsContent>
+          <TabsContent value="spectrum" className="space-y-4">
           {plot("Spectre", "Fréquence (Hz)", "Niveau (dB)", [
             { name: "Original", x: before.spectrum.freq, y: before.spectrum.db },
             { name: "Résultat", x: after.spectrum.freq, y: after.spectrum.db },
@@ -370,6 +367,8 @@ export default function AudioProcessor() {
               { title: "MFCC : résultat", m: after.mfcc },
             ].map(({ title, m }) => heatmap(title, "Coefficient", { x: m.time, y: m.coefficient, z: m.z }))}
           </div>
+          </TabsContent>
+          <TabsContent value="voice" className="space-y-4">
           {plot("Hauteur détectée (autocorrélation)", "Temps (s)", "Fréquence (Hz)", [
             { name: "Original", x: before.pitch.time, y: before.pitch.hz },
             { name: "Résultat", x: after.pitch.time, y: after.pitch.hz },
@@ -389,6 +388,8 @@ export default function AudioProcessor() {
               </p>
             </div>
           ))}
+          </TabsContent>
+          <TabsContent value="advanced" className="space-y-4">
           <div className="grid gap-4 md:grid-cols-2">
             {[
               { title: "Ondelettes : original", w: before.scalogram },
@@ -407,6 +408,8 @@ export default function AudioProcessor() {
             { name: "Original", x: before.voice.quefrency, y: before.voice.cepstrum },
             { name: "Résultat", x: after.voice.quefrency, y: after.voice.cepstrum },
           ])}
+          </TabsContent>
+          </Tabs>
         </>
       )}
     </div>

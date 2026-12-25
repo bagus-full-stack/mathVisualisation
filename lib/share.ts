@@ -30,3 +30,15 @@ export function validateShare(body: unknown): string | null {
     return "expression invalide"
   }
 }
+
+const hits = new Map<string, number[]>()
+
+// shortcut: memory of one server instance; use a shared store or the host's firewall if abuse gets through
+export function rateLimited(key: string, now = Date.now(), max = 10, windowMs = 60_000) {
+  if (hits.size > 10_000) hits.clear()
+  const recent = (hits.get(key) ?? []).filter((t) => now - t < windowMs)
+  if (recent.length < max) recent.push(now)
+  else return true
+  hits.set(key, recent)
+  return false
+}

@@ -11,6 +11,10 @@ export const db = createClient({
 let schemaReady: Promise<unknown> | null = null
 
 export function ensureSchema() {
+  // checked here, not at import time, so that the build does not need the variable
+  if (process.env.VERCEL && !process.env.TURSO_DATABASE_URL) {
+    return Promise.reject(new Error("TURSO_DATABASE_URL manquant : un fichier local ne persiste pas sur Vercel"))
+  }
   if (!schemaReady) {
     schemaReady = db.execute(`
       CREATE TABLE IF NOT EXISTS shared_graphs (
