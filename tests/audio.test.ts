@@ -3,6 +3,8 @@ import assert from "node:assert/strict"
 import {
   bandFilter, changeSpeed, compress, denoise, detectPitch, echo, encodeWav, equalizer, filter, modulatedDelay,
   noiseGate, normalize, pitchShift, quantize, reverb, ringModulate, spectrogram, spectrumDb, tremolo,
+  autoTune, biquadLowPass, biquadResponse, convolve, detectTempo, generate, mfcc, rephase, saturate, syntheticIr, timeStretch,
+  trimSilence, vibrato, voiceAnalysis, wahwah,
 } from "../lib/audio.ts"
 
 const sine = (hz: number) => Float32Array.from({ length: 8000 }, (_, i) => 0.5 * Math.sin((2 * Math.PI * hz * i) / 8000))
@@ -86,3 +88,64 @@ test("spectrogram: brightest row is the tone", () => {
 function peakOf(x: Float32Array) {
   return x.reduce((m, v) => Math.max(m, Math.abs(v)), 0)
 }
+
+const median = (x: Float32Array) => {
+  const v = detectPitch(x, 8000).hz.filter((f): f is number => f !== null).sort((a, b) => a - b)
+  return v[v.length >> 1]
+}
+
+test("vibrato, wah-wah, saturation, silences", () => {
+  const x = sine(500)
+  assert.deepEqual([...vibrato(x, 8000, 5, 0)], [...x])
+  assert.ok(rms(wahwah(sine(100), 8000, 2, 5)) < 0.1)
+  assert.ok(Math.abs(saturate(Float32Array.of(1, 0), 5)[0] - 1) < 1e-6)
+  const gap = Float32Array.from(x, (v, i) => (i < 4000 ? v : 0))
+  assert.equal(trimSilence(gap, 8000, -40).length, 4000)
+})
+
+test("biquad: filtering matches its response curve", () => {
+  assert.ok(rms(biquadLowPass(sine(100), 8000, 1000, 0.707)) > 0.34)
+  assert.ok(rms(biquadLowPass(sine(3000), 8000, 500, 0.707)) < 0.02)
+  const { db } = biquadResponse(8000, 1000, 4)
+  assert.ok(Math.abs(Math.max(...db) - 12) < 0.5)
+})
+
+test("convolution: a unit impulse changes nothing", () => {
+  const x = sine(300)
+  const y = convolve(x, Float32Array.of(1), 1)
+  assert.equal(y.length, x.length)
+  assert.ok(Math.abs(y[1234] - x[1234]) < 1e-4)
+  assert.equal(convolve(x, syntheticIr(8000, 0.5), 0.5).length, 8000 + 4000 - 1)
+})
+
+test("timeStretch, rephase, autoTune", () => {
+  const long = timeStretch(sine(220), 1.5)
+  assert.equal(long.length, 12000)
+  assert.ok(Math.abs(median(long) - 220) < 3)
+  assert.ok(rms(rephase(sine(500), "robot")) > 0.05)
+  assert.ok(rms(rephase(sine(500), "whisper")) > 0.05)
+  // 227 Hz sits between A3 (220) and A#3 (233.08), closer to A#3
+  const tuned = autoTune(sine(227), 8000, 1)
+  assert.ok(Math.abs(median(tuned) - 233.08) < 2, String(median(tuned)))
+  assert.ok(Math.abs(median(autoTune(sine(227), 8000, 0)) - 227) < 2)
+})
+
+test("generate, tempo, mfcc, voice analysis", () => {
+  assert.deepEqual([...generate("square", 2000, 8000, 0.0005)], [0.5, 0.5, -0.5, -0.5])
+  const clicks = Float32Array.from({ length: 8000 * 6 }, (_, i) => (i % 4000 < 200 ? Math.sin(i) : 0))
+  assert.ok(Math.abs(detectTempo(clicks, 8000)! - 120) < 2)
+  assert.equal(detectTempo(new Float32Array(8000 * 6), 8000), null)
+  assert.equal(detectTempo(sine(100), 8000), null)
+  const m = mfcc(sine(440), 8000)
+  assert.equal(m.z.length, 12)
+  assert.equal(m.z[0].length, m.time.length)
+  // noise through one resonance at 1000 Hz: LPC must find that formant
+  const noise = generate("noise", 0, 8000, 1)
+  const r = 0.97
+  const c = 2 * r * Math.cos((2 * Math.PI * 1000) / 8000)
+  const voice = new Float32Array(noise.length)
+  for (let i = 0; i < voice.length; i++) voice[i] = 0.05 * noise[i] + c * (voice[i - 1] ?? 0) - r * r * (voice[i - 2] ?? 0)
+  const { formants } = voiceAnalysis(voice, 8000)
+  assert.ok(formants.some((f) => Math.abs(f - 1000) < 60), String(formants))
+  assert.deepEqual(voiceAnalysis(new Float32Array(4000), 8000).formants, [])
+})
