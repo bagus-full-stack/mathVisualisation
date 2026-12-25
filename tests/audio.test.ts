@@ -6,6 +6,7 @@ import {
   autoTune, biquadLowPass, biquadResponse, convolve, detectTempo, generate, mfcc, rephase, saturate, syntheticIr, timeStretch,
   trimSilence, vibrato, voiceAnalysis, wahwah,
 } from "../lib/audio.ts"
+import { ALGOS, compute } from "../lib/audio-algos.ts"
 
 const sine = (hz: number) => Float32Array.from({ length: 8000 }, (_, i) => 0.5 * Math.sin((2 * Math.PI * hz * i) / 8000))
 const rms = (x: Float32Array) => Math.sqrt(x.subarray(1000, 7000).reduce((s, v) => s + v * v, 0) / 6000)
@@ -148,4 +149,15 @@ test("generate, tempo, mfcc, voice analysis", () => {
   const { formants } = voiceAnalysis(voice, 8000)
   assert.ok(formants.some((f) => Math.abs(f - 1000) < 60), String(formants))
   assert.deepEqual(voiceAnalysis(new Float32Array(4000), 8000).formants, [])
+})
+
+test("compute: every algorithm runs with its default settings", () => {
+  const source = { data: sine(220), rate: 8000 }
+  for (const [name, algo] of Object.entries(ALGOS)) {
+    const effect = { algo: name, params: algo.params?.map((p) => p.def) ?? [], ir: null }
+    const { sound, analysis } = compute({ source, effect })
+    assert.ok(sound.data.length > 0 && sound.data.every(Number.isFinite), name)
+    assert.ok(analysis.spectrum.db.every(Number.isFinite), name)
+  }
+  assert.equal(compute({ source }).sound, source)
 })
