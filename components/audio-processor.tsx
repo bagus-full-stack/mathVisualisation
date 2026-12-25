@@ -6,7 +6,10 @@ import { Input } from "@/components/ui/input"
 import { Slider } from "@/components/ui/slider"
 import PlotlyComponent from "@/components/plotly-component"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { changeSpeed, downsample, echo, encodeWav, envelope, fade, filter, normalize, peak, quantize, spectrumDb } from "@/lib/audio"
+import {
+  bandFilter, changeSpeed, compress, denoise, detectPitch, downsample, echo, encodeWav, envelope, equalizer, fade, filter,
+  modulatedDelay, noiseGate, normalize, peak, pitchShift, quantize, reverb, ringModulate, spectrogram, spectrumDb, tremolo,
+} from "@/lib/audio"
 
 const MAX_SECONDS = 30 // shortcut: mono, first 30 s only, main thread; move to a Web Worker to go longer
 
@@ -68,11 +71,101 @@ const ALGOS: Record<string, Algo> = {
     params: [{ label: "Fréquence de coupure (Hz)", min: 50, max: 8000, step: 50, def: 1000 }],
     run: ({ data, rate }, [c]) => filter(data, rate, c, false),
   },
+  tremolo: {
+    label: "Trémolo",
+    params: [
+      { label: "Vitesse (Hz)", min: 0.5, max: 20, step: 0.5, def: 5 },
+      { label: "Profondeur", min: 0, max: 1, step: 0.05, def: 0.8 },
+    ],
+    run: ({ data, rate }, [f, d]) => tremolo(data, rate, f, d),
+  },
+  ring: {
+    label: "Modulation en anneau (robot)",
+    params: [{ label: "Porteuse (Hz)", min: 20, max: 2000, step: 10, def: 200 }],
+    run: ({ data, rate }, [f]) => ringModulate(data, rate, f),
+  },
+  gate: {
+    label: "Porte de bruit",
+    params: [{ label: "Seuil (dB)", min: -60, max: -6, step: 1, def: -36 }],
+    run: ({ data, rate }, [t]) => noiseGate(data, rate, t),
+  },
+  compressor: {
+    label: "Compresseur",
+    params: [
+      { label: "Seuil (dB)", min: -60, max: 0, step: 1, def: -24 },
+      { label: "Ratio", min: 1, max: 20, step: 0.5, def: 4 },
+    ],
+    run: ({ data, rate }, [t, r]) => compress(data, rate, t, r),
+  },
+  bandpass: {
+    label: "Fourier : passe-bande",
+    params: [
+      { label: "Coupure basse (Hz)", min: 50, max: 8000, step: 50, def: 300 },
+      { label: "Coupure haute (Hz)", min: 50, max: 8000, step: 50, def: 3000 },
+    ],
+    run: ({ data, rate }, [a, b]) => bandFilter(data, rate, a, b, false),
+  },
+  bandstop: {
+    label: "Fourier : coupe-bande",
+    params: [
+      { label: "Coupure basse (Hz)", min: 50, max: 8000, step: 50, def: 500 },
+      { label: "Coupure haute (Hz)", min: 50, max: 8000, step: 50, def: 2000 },
+    ],
+    run: ({ data, rate }, [a, b]) => bandFilter(data, rate, a, b, true),
+  },
+  equalizer: {
+    label: "Égaliseur 3 bandes",
+    params: [
+      { label: "Basses (dB)", min: -24, max: 12, step: 1, def: 0 },
+      { label: "Médiums (dB)", min: -24, max: 12, step: 1, def: 0 },
+      { label: "Aigus (dB)", min: -24, max: 12, step: 1, def: 0 },
+    ],
+    run: ({ data, rate }, [b, m, t]) => equalizer(data, rate, b, m, t),
+  },
+  flanger: {
+    label: "Flanger",
+    params: [
+      { label: "Vitesse (Hz)", min: 0.05, max: 5, step: 0.05, def: 0.25 },
+      { label: "Dosage", min: 0, max: 1, step: 0.05, def: 0.8 },
+    ],
+    run: ({ data, rate }, [f, m]) => modulatedDelay(data, rate, 0.001, 0.004, f, m),
+  },
+  chorus: {
+    label: "Chorus",
+    params: [
+      { label: "Vitesse (Hz)", min: 0.1, max: 5, step: 0.1, def: 1.5 },
+      { label: "Dosage", min: 0, max: 1, step: 0.05, def: 0.7 },
+    ],
+    run: ({ data, rate }, [f, m]) => modulatedDelay(data, rate, 0.02, 0.008, f, m),
+  },
+  reverb: {
+    label: "Réverbération (Schroeder)",
+    params: [
+      { label: "Durée RT60 (s)", min: 0.2, max: 5, step: 0.1, def: 1.5 },
+      { label: "Dosage", min: 0, max: 1, step: 0.05, def: 0.3 },
+    ],
+    run: ({ data, rate }, [t, m]) => reverb(data, rate, t, m),
+  },
+  denoise: {
+    label: "Réduction de bruit (soustraction spectrale)",
+    params: [{ label: "Force", min: 0, max: 6, step: 0.25, def: 2 }],
+    run: ({ data, rate }, [s]) => denoise(data, rate, s),
+  },
+  pitch: {
+    label: "Changement de hauteur (vocodeur de phase)",
+    params: [{ label: "Demi-tons", min: -12, max: 12, step: 1, def: 4 }],
+    run: ({ data }, [s]) => pitchShift(data, s),
+  },
 }
 
 const defaults = (k: string) => ALGOS[k].params?.map((p) => p.def) ?? []
 
-const analyse = ({ data, rate }: Sound) => ({ wave: envelope(data, rate), spectrum: spectrumDb(data, rate) })
+const analyse = ({ data, rate }: Sound) => ({
+  wave: envelope(data, rate),
+  spectrum: spectrumDb(data, rate),
+  spectrogram: spectrogram(data, rate),
+  pitch: detectPitch(data, rate),
+})
 
 function useWavUrl(sound: Sound | null) {
   const [url, setUrl] = useState("")
@@ -122,7 +215,7 @@ export default function AudioProcessor() {
     }
   }
 
-  const plot = (title: string, x: string, y: string, traces: { name: string; x: number[]; y: number[] }[]) => (
+  const plot = (title: string, x: string, y: string, traces: { name: string; x: number[]; y: (number | null)[] }[]) => (
     <PlotlyComponent
       data={traces.map((t) => ({ type: "scatter", mode: "lines", opacity: 0.7, line: { width: 1 }, ...t }))}
       layout={{
@@ -189,6 +282,29 @@ export default function AudioProcessor() {
           {plot("Spectre", "Fréquence (Hz)", "Niveau (dB)", [
             { name: "Original", x: before.spectrum.freq, y: before.spectrum.db },
             { name: "Résultat", x: after.spectrum.freq, y: after.spectrum.db },
+          ])}
+          <div className="grid gap-4 md:grid-cols-2">
+            {[
+              { title: "Spectrogramme : original", s: before.spectrogram },
+              { title: "Spectrogramme : résultat", s: after.spectrogram },
+            ].map(({ title, s }) => (
+              <PlotlyComponent
+                key={title}
+                data={[{ type: "heatmap", x: s.time, y: s.freq, z: s.z, zmin: -90, zmax: 0, colorscale: "Viridis", colorbar: { title: { text: "dB" } } }]}
+                layout={{
+                  title: { text: title },
+                  xaxis: { title: { text: "Temps (s)" } },
+                  yaxis: { title: { text: "Fréquence (Hz)" } },
+                  height: 320,
+                  margin: { l: 60, r: 10, b: 50, t: 40 },
+                }}
+                style={{ width: "100%" }}
+              />
+            ))}
+          </div>
+          {plot("Hauteur détectée (autocorrélation)", "Temps (s)", "Fréquence (Hz)", [
+            { name: "Original", x: before.pitch.time, y: before.pitch.hz },
+            { name: "Résultat", x: after.pitch.time, y: after.pitch.hz },
           ])}
         </>
       )}
