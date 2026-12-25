@@ -9,6 +9,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import {
   biquadResponse, encodeWav, firResponse, generate, type Shape,
 } from "@/lib/audio"
+import { dtmfTones, parseWav } from "@/lib/audio-signals"
+import FourierBuildUp from "@/components/fourier-build-up"
 import { ALGOS, type Computed, type Job, type Sound } from "@/lib/audio-algos"
 import { Button } from "@/components/ui/button"
 
@@ -24,6 +26,7 @@ const SHAPES: Record<Shape, string> = {
   additive: "Synthèse additive (carré)",
   fm: "Synthèse FM",
   pluck: "Corde pincée (Karplus-Strong)",
+  dtmf: "Touches de téléphone (DTMF)",
 }
 
 // Extra settings of the generators that need them.
@@ -42,9 +45,12 @@ const number = (text: string, min: number, max: number, fallback: number) => {
 
 // Decodes a file to mono, keeping at most `seconds`.
 async function decode(file: File, seconds: number): Promise<Sound> {
+  const bytes = await file.arrayBuffer()
+  const exact = parseWav(bytes)
+  if (exact) return { data: exact.data.slice(0, seconds * exact.rate), rate: exact.rate }
   const ctx = new AudioContext()
   try {
-    const buf = await ctx.decodeAudioData(await file.arrayBuffer())
+    const buf = await ctx.decodeAudioData(bytes)
     const data = new Float32Array(Math.min(buf.length, seconds * buf.sampleRate))
     for (let c = 0; c < buf.numberOfChannels; c++) {
       const channel = buf.getChannelData(c)
@@ -98,12 +104,14 @@ export default function AudioProcessor() {
   const latestIr = useRef(0)
   const [ir, setIr] = useState<Sound | null>(null)
   const [irError, setIrError] = useState("")
+  const [text, setText] = useState("")
+  const [keys, setKeys] = useState("0612#*")
   const [shape, setShape] = useState<Shape>("sine")
   const [hz, setHz] = useState("440")
   const [extra, setExtra] = useState({ harmonics: "9", ratio: "2", index: "3" })
 
   const original = useWorker(useMemo(() => (source ? { source } : null), [source]))
-  const processed = useWorker(useMemo(() => (source ? { source, effect: { algo, params, ir } } : null), [source, algo, params, ir]))
+  const processed = useWorker(useMemo(() => (source ? { source, effect: { algo, params, ir, text } } : null), [source, algo, params, ir, text]))
   const before = original.out?.analysis
   const after = processed.out?.analysis
   const busy = original.busy || processed.busy
@@ -142,7 +150,9 @@ export default function AudioProcessor() {
     const f = number(hz, 20, 8000, 440)
     setHz(String(f))
     const options = Object.fromEntries((SHAPE_FIELDS[shape] ?? []).map((o) => [o.key, number(extra[o.key], o.min, o.max, o.min)]))
-    setSource({ data: generate(shape, f, 44100, 3, options), rate: 44100 })
+    const data = shape === "dtmf" ? dtmfTones(keys.slice(0, 32), 44100) : generate(shape, f, 44100, 3, options)
+    if (!data.length) return setError("Saisissez au moins une touche : 0 à 9, *, #, A à D.")
+    setSource({ data, rate: 44100 })
   }
 
   const heatmap = (title: string, y: string, data: Record<string, unknown>) => (
@@ -190,6 +200,7 @@ export default function AudioProcessor() {
           <Select value={algo} onValueChange={(k) => {
               setAlgo(k)
               setParams(defaults(k))
+              setText(ALGOS[k].text?.def ?? "")
               // an uploaded file only means something to the algorithm it was chosen for
               latestIr.current++
               setIr(null)
@@ -227,16 +238,29 @@ export default function AudioProcessor() {
         </div>
         <div className="space-y-2">
           <Label htmlFor="signal-hz">Fréquence (Hz, 20 à 8000)</Label>
-          <Input id="signal-hz" inputMode="decimal" className="w-32" value={hz} disabled={shape === "noise"} onChange={(e) => setHz(e.target.value)} />
+          <Input id="signal-hz" inputMode="decimal" className="w-32" value={hz} disabled={shape === "noise" || shape === "dtmf"} onChange={(e) => setHz(e.target.value)} />
         </div>
+        {shape === "dtmf" && (
+          <div className="space-y-2">
+            <Label htmlFor="dtmf-keys">Touches (32 max)</Label>
+            <Input id="dtmf-keys" maxLength={32} className="w-48" value={keys} onChange={(e) => setKeys(e.target.value)} />
+          </div>
+        )}
         {SHAPE_FIELDS[shape]?.map((o) => (
           <div key={o.key} className="space-y-2">
             <Label htmlFor={o.key}>{o.label}</Label>
             <Input id={o.key} inputMode="decimal" className="w-32" value={extra[o.key]} onChange={(e) => setExtra((prev) => ({ ...prev, [o.key]: e.target.value }))} />
           </div>
         ))}
-        <Button type="button" variant="outline" onClick={onGenerate}>Générer 3 s</Button>
+        <Button type="button" variant="outline" onClick={onGenerate}>Générer</Button>
       </div>
+
+      {ALGOS[algo].text && (
+        <div className="space-y-2">
+          <Label htmlFor="algo-text">{ALGOS[algo].text?.label}</Label>
+          <Input id="algo-text" maxLength={500} value={text} onChange={(e) => setText(e.target.value)} />
+        </div>
+      )}
 
       {ALGOS[algo].file && (
         <div key={algo} className="space-y-2">
@@ -301,6 +325,15 @@ export default function AudioProcessor() {
       {before && after && (
         <>
           <p className="text-sm">Tempo estimé — original : {bpm(before.tempo)} ; résultat : {bpm(after.tempo)}</p>
+          {[
+            { label: "Touches DTMF détectées", a: before.dtmf, b: after.dtmf },
+            { label: "Accords détectés", a: before.chords.chords.map((c) => `${c.chord} (${c.time.toFixed(1)} s)`).join(", "), b: after.chords.chords.map((c) => `${c.chord} (${c.time.toFixed(1)} s)`).join(", ") },
+            { label: "Message caché", a: before.message, b: after.message },
+          ].map(({ label, a, b }) => (
+            <p key={label} className="text-sm break-words">
+              {label} — original : {a || "aucun"} ; résultat : {b || "aucun"}
+            </p>
+          ))}
           {plot("Forme d'onde", "Temps (s)", "Amplitude", [
             { name: "Original", x: before.wave.time, y: before.wave.amp },
             { name: "Résultat", x: after.wave.time, y: after.wave.amp },
@@ -308,7 +341,19 @@ export default function AudioProcessor() {
           {plot("Forme d'onde agrandie (20 ms, partie la plus forte)", "Temps (ms)", "Amplitude", [
             { name: "Original", x: before.zoom.time, y: before.zoom.amp },
             { name: "Résultat", x: after.zoom.time, y: after.zoom.amp },
+            { name: "Enveloppe de Hilbert (résultat)", x: after.zoom.time, y: after.zoom.envelope },
           ])}
+          <FourierBuildUp time={before.zoom.time} amp={before.zoom.amp} />
+          <div className="grid gap-4 md:grid-cols-2">
+            {[
+              { title: "Q constant : original", q: before.cqt },
+              { title: "Q constant : résultat", q: after.cqt },
+            ].map(({ title, q }) => heatmap(title, "Note", { x: q.time, y: q.notes, z: q.z, zmin: -60, zmax: 0 }))}
+            {[
+              { title: "Chromagramme : original", q: before.chords },
+              { title: "Chromagramme : résultat", q: after.chords },
+            ].map(({ title, q }) => heatmap(title, "Note", { x: q.time, y: q.notes, z: q.z, zmin: 0, zmax: 1 }))}
+          </div>
           {plot("Spectre", "Fréquence (Hz)", "Niveau (dB)", [
             { name: "Original", x: before.spectrum.freq, y: before.spectrum.db },
             { name: "Résultat", x: after.spectrum.freq, y: after.spectrum.db },

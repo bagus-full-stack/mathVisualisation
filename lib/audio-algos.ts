@@ -1,10 +1,13 @@
 import {
   autoTune, autoWah, bandFilter, channelVocoder, dctCompress, firLowPass, harmonize, lms, scalogram, waveletDenoise, wiener, windowComparison, zoom, biquadLowPass, changeSpeed, compress, convolve, denoise, detectPitch, detectTempo, downsample, echo, envelope, equalizer, fade, filter, mfcc, modulatedDelay, noiseGate, normalize, peak, pitchShift, quantize, rephase, reverb, ringModulate, saturate, spectrogram, spectrumDb, syntheticIr, timeStretch, tremolo, trimSilence, vibrato, voiceAnalysis, wahwah,
 } from "./audio.ts"
+import {
+  constantQ, detectChords, detectDtmf, envelopeOf, frequencyShift, hideMessage, limiter, muLaw, phaser, radio, revealMessage,
+} from "./audio-signals.ts"
 
 export type Sound = { data: Float32Array; rate: number }
 type Param = { label: string; min: number; max: number; step: number; def: number }
-type Algo = { label: string; params?: Param[]; file?: { label: string; seconds: number }; run: (s: Sound, p: number[], ir?: Float32Array) => Float32Array }
+type Algo = { label: string; params?: Param[]; file?: { label: string; seconds: number }; text?: { label: string; def: string }; run: (s: Sound, p: number[], ir?: Float32Array, text?: string) => Float32Array }
 
 export const ALGOS: Record<string, Algo> = {
   gain: {
@@ -253,6 +256,68 @@ export const ALGOS: Record<string, Algo> = {
     ],
     run: ({ data, rate }, [b, f]) => channelVocoder(data, rate, b, f),
   },
+  phaser: {
+    label: "Phaser",
+    params: [
+      { label: "Vitesse (Hz)", min: 0.1, max: 5, step: 0.1, def: 0.5 },
+      { label: "Dosage", min: 0, max: 1, step: 0.05, def: 1 },
+    ],
+    run: ({ data, rate }, [f, m]) => phaser(data, rate, f, m),
+  },
+  limiter: {
+    label: "Limiteur",
+    params: [
+      { label: "Plafond (dB)", min: -30, max: 0, step: 1, def: -12 },
+      { label: "Relâchement (ms)", min: 10, max: 500, step: 10, def: 100 },
+    ],
+    run: ({ data, rate }, [c, r]) => limiter(data, rate, c, r),
+  },
+  shift: {
+    label: "Décalage de fréquence (Hilbert)",
+    params: [{ label: "Décalage (Hz)", min: -500, max: 500, step: 10, def: 100 }],
+    run: ({ data, rate }, [f]) => frequencyShift(data, rate, f),
+  },
+  amSent: {
+    label: "AM : signal émis (modulation)",
+    params: [{ label: "Porteuse (Hz)", min: 2000, max: 16000, step: 500, def: 10000 }],
+    run: ({ data, rate }, [c]) => radio(data, rate, "am", c, 0, false),
+  },
+  amReceived: {
+    label: "AM : signal reçu et démodulé",
+    params: [
+      { label: "Porteuse (Hz)", min: 2000, max: 16000, step: 500, def: 10000 },
+      { label: "Bruit du canal", min: 0, max: 1, step: 0.02, def: 0.1 },
+    ],
+    run: ({ data, rate }, [c, n]) => radio(data, rate, "am", c, n, true),
+  },
+  fmSent: {
+    label: "FM : signal émis (modulation)",
+    params: [{ label: "Porteuse (Hz)", min: 2000, max: 16000, step: 500, def: 10000 }],
+    run: ({ data, rate }, [c]) => radio(data, rate, "fm", c, 0, false),
+  },
+  fmReceived: {
+    label: "FM : signal reçu et démodulé",
+    params: [
+      { label: "Porteuse (Hz)", min: 2000, max: 16000, step: 500, def: 10000 },
+      { label: "Bruit du canal", min: 0, max: 1, step: 0.02, def: 0.1 },
+    ],
+    run: ({ data, rate }, [c, n]) => radio(data, rate, "fm", c, n, true),
+  },
+  stego: {
+    label: "Stéganographie : cacher un message",
+    text: { label: "Message à cacher", def: "Bonjour MathViz" },
+    run: ({ data }, _p, _ref, text) => hideMessage(data, text ?? ""),
+  },
+  mulaw: {
+    label: "Codage µ-law (téléphonie)",
+    params: [{ label: "Bits", min: 2, max: 8, step: 1, def: 8 }],
+    run: ({ data }, [b]) => muLaw(data, b),
+  },
+}
+
+const zoomWithEnvelope = (data: Float32Array, rate: number) => {
+  const { time, amp } = zoom(data, rate)
+  return { time, amp, envelope: envelopeOf(Float32Array.from(amp)) }
 }
 
 const analyse = ({ data, rate }: Sound) => ({
@@ -264,7 +329,11 @@ const analyse = ({ data, rate }: Sound) => ({
   tempo: detectTempo(data, rate),
   voice: voiceAnalysis(data, rate),
   windows: windowComparison(data, rate),
-  zoom: zoom(data, rate),
+  zoom: zoomWithEnvelope(data, rate),
+  cqt: (({ time, notes, z }) => ({ time, notes, z }))(constantQ(data, rate)),
+  chords: detectChords(data, rate),
+  dtmf: detectDtmf(data, rate),
+  message: revealMessage(data),
   scalogram: scalogram(data, rate),
 })
 
@@ -272,13 +341,13 @@ const analyse = ({ data, rate }: Sound) => ({
 const resample = (s: Sound, rate: number) => (s.rate === rate ? s.data : changeSpeed(s.data, s.rate / rate))
 
 export type Analysis = ReturnType<typeof analyse>
-export type Job = { source: Sound; effect?: { algo: string; params: number[]; ir: Sound | null } }
+export type Job = { source: Sound; effect?: { algo: string; params: number[]; ir: Sound | null; text?: string } }
 export type Computed = { sound: Sound; analysis: Analysis }
 
 // What the worker does for one message: apply the effect, if any, then analyse.
 export function compute({ source, effect }: Job): Computed {
   const sound = effect
-    ? { data: ALGOS[effect.algo].run(source, effect.params, effect.ir ? resample(effect.ir, source.rate) : undefined), rate: source.rate }
+    ? { data: ALGOS[effect.algo].run(source, effect.params, effect.ir ? resample(effect.ir, source.rate) : undefined, effect.text), rate: source.rate }
     : source
   return { sound, analysis: analyse(sound) }
 }

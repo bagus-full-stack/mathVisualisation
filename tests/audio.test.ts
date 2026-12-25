@@ -8,6 +8,10 @@ import {
   autoWah, channelVocoder, dctCompress, firLowPass, firResponse, harmonize, lms, scalogram, waveletDenoise, wiener, windowComparison,
 } from "../lib/audio.ts"
 import { ALGOS, compute } from "../lib/audio-algos.ts"
+import {
+  analytic, constantQ, detectChords, detectDtmf, dtmfTones, fourierTerms, frequencyShift, hideMessage, limiter, muLaw, parseWav,
+  phaser, radio, revealMessage, sinusoid,
+} from "../lib/audio-signals.ts"
 
 const sine = (hz: number) => Float32Array.from({ length: 8000 }, (_, i) => 0.5 * Math.sin((2 * Math.PI * hz * i) / 8000))
 const rms = (x: Float32Array) => Math.sqrt(x.subarray(1000, 7000).reduce((s, v) => s + v * v, 0) / 6000)
@@ -218,4 +222,63 @@ test("new generators, windows, auto-wah, harmonizer, channel vocoder", () => {
   assert.ok(rms(autoWah(sine(2500), 8000, 1.5, 5)) > 0.02)
   assert.deepEqual([...harmonize(sine(220), 7, 0)], [...sine(220)])
   assert.ok(rms(channelVocoder(sine(500), 8000, 16, 110)) > 0.1)
+})
+
+test("phaser, limiter, µ-law", () => {
+  const x = sine(500)
+  assert.ok(Math.abs(rms(phaser(x, 8000, 1, 0)) - rms(x)) < 1e-6)
+  const loud = x.map((v, i) => (i % 1000 === 500 ? 1.8 : v))
+  const y = limiter(loud, 8000, -12, 50)
+  assert.ok(peakOf(y) <= 10 ** (-12 / 20) + 1e-6)
+  assert.ok(rms(limiter(x, 8000, 0, 50)) > 0.35)
+  assert.ok(distance(muLaw(x, 8), x) < 0.01)
+  assert.ok(distance(muLaw(x, 3), x) > distance(muLaw(x, 8), x))
+})
+
+test("Hilbert: analytic signal and frequency shift", () => {
+  const [re, im] = analytic(sine(500))
+  assert.ok(Math.abs(Math.hypot(re[4000], im[4000]) - 0.5) < 0.01)
+  const { freq, db } = spectrumDb(frequencyShift(sine(500), 8000, 300), 8000)
+  assert.ok(Math.abs(freq[db.indexOf(Math.max(...db))] - 800) < 20)
+})
+
+test("AM and FM: the received sound matches the sent one", () => {
+  for (const type of ["am", "fm"] as const) {
+    const y = radio(sine(200), 8000, type, 2000, 0, true)
+    assert.ok(distance(y, sine(200)) < 0.05, `${type} ${distance(y, sine(200))}`)
+    assert.ok(distance(radio(sine(200), 8000, type, 2000, 0, false), sine(200)) > 0.2)
+  }
+})
+
+test("DTMF keys are recognised, a plain tone is not", () => {
+  assert.equal(detectDtmf(dtmfTones("0612#*AD99", 8000), 8000), "0612#*AD99")
+  assert.equal(detectDtmf(sine(770), 8000), "")
+})
+
+test("constant-Q and chords", () => {
+  const chord = (notes: number[]) => Float32Array.from({ length: 8000 }, (_, i) => notes.reduce((s, f) => s + 0.2 * Math.sin((2 * Math.PI * f * i) / 8000), 0))
+  const { notes, magnitude } = constantQ(chord([440]), 8000)
+  const column = magnitude.map((row) => row[10])
+  assert.equal(notes[column.indexOf(Math.max(...column))], "La4")
+  assert.equal(detectChords(chord([261.63, 329.63, 392]), 8000).chords[0].chord, "Do")
+  assert.equal(detectChords(chord([220, 261.63, 329.63]), 8000).chords[0].chord, "Lam")
+  assert.equal(detectChords(new Float32Array(8000), 8000).chords.length, 0)
+})
+
+test("steganography survives a WAV round trip", () => {
+  const hidden = hideMessage(sine(300).map((v) => v * 1.9), "héllo 👋")
+  const back = parseWav(encodeWav(hidden, 8000))!
+  assert.equal(back.rate, 8000)
+  assert.equal(revealMessage(back.data), "héllo 👋")
+  assert.equal(revealMessage(sine(300)), null)
+  assert.equal(revealMessage(hideMessage(new Float32Array(60), "too long for this")), "to")
+  assert.equal(parseWav(new ArrayBuffer(10)), null)
+})
+
+test("Fourier terms rebuild the segment", () => {
+  const x = Array.from({ length: 100 }, (_, i) => 0.5 * Math.cos((2 * Math.PI * 3 * i) / 100) + 0.2 * Math.sin((2 * Math.PI * 7 * i) / 100))
+  const terms = fourierTerms(x, 2)
+  assert.deepEqual(terms.map((t) => t.k), [3, 7])
+  const [a, b] = terms.map((t) => sinusoid(t, x.length))
+  assert.ok(x.every((v, i) => Math.abs(v - a[i] - b[i]) < 1e-9))
 })

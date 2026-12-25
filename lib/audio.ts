@@ -559,12 +559,13 @@ export function autoTune(x: Float32Array, sampleRate: number, strength: number) 
   return out.map((v, i) => (norm[i] > 1e-3 ? v / norm[i] : 0))
 }
 
-export type Shape = "sine" | "square" | "saw" | "noise" | "additive" | "fm" | "pluck"
+export type Shape = "sine" | "square" | "saw" | "noise" | "additive" | "fm" | "pluck" | "dtmf"
 export type ShapeOptions = { harmonics?: number; ratio?: number; index?: number }
 
 export function generate(shape: Shape, hz: number, sampleRate: number, seconds = 3, { harmonics = 9, ratio = 2, index = 3 }: ShapeOptions = {}) {
   const next = random()
   const out = new Float32Array(Math.round(seconds * sampleRate))
+  if (shape === "dtmf") return out // built by dtmfTones, from keys instead of a frequency
   if (shape === "pluck") {
     // Karplus-Strong: a burst of noise in a delay line, low-passed at each turn
     const d = Math.max(2, Math.round(sampleRate / hz))
